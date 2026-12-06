@@ -1,0 +1,12 @@
+# 编译产物
+kbctl
+kbctl.exe
+kbctl-*
+*.exe
+*.out
+*.test
+
+# 覆盖率与本地环境
+coverage.out
+.env
+.DS_Store
