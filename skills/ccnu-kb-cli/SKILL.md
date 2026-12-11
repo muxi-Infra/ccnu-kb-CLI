@@ -22,7 +22,7 @@ description: >-
 - `--format` / `CCNU_KB_FORMAT`：`json`（默认，Agent 调用保持 `json`）或 `text`（仅用于人工终端展示）
 - `--pretty`：缩进 JSON（Agent 调用默认关闭以节省 Token）
 - `--request-id`：自定义 `X-Request-ID`
-- `--verbose`：向 `stderr` 打印 HTTP 状态码与耗时
+- `--verbose`：向 `stderr` 打印 HTTP 状态码与耗时（Agent 调用默认关闭，以免纯文本日志混入 `stderr` 破坏错误 JSON 解析）
 
 ---
 
@@ -74,9 +74,11 @@ kbctl record DOC-004049c93f0b2308 --max-chars 4000 --offset-chars 0
 |---|---|---|
 | `kbctl info` | 服务元信息 (`GET /`) | 查看 `version`、`app_mode`、`openapi` |
 | `kbctl health` | 存活探针 (`GET /v1/healthz`) | 检查进程是否存活 |
-| `kbctl ready` | 就绪探针 (`GET /v1/readyz`) | 检查 PG / ES / Qdrant / MinIO / 交付目录；未就绪时 `stdout` 输出各组件检查详情并返回退出码 `3` |
-| `kbctl search [query]` | 混合检索 (`POST /v1/search`) | `-q/--query`, `--all`, `--any`, `--exclude`, `--phrase`, `--pool` (默认 `core`), `--doc-type`, `--audience`, `--authority-min` (`1`..`3`), `--page-size` (`1`..`50`, 默认 `10`), `--cursor`, `--input-json`, `--stdin` |
-| `kbctl record <id...>` | 单条/批量读记录 (`GET /v1/records/{id}`) | `--meta-only`, `--max-chars` (`0` 不截断), `--offset-chars`, `--concurrency` (`1`..`10`, 默认 `4`), `--stdin`（按行读 ID，强制走批量输出结构） |
+| `kbctl ready` | 就绪探针 (`GET /v1/readyz`) | 检查 PG / ES / Qdrant / MinIO / 交付目录；未就绪时 `stdout` 输出各组件检查详情、`stderr` 静默并返回退出码 `3` |
+| `kbctl search [query]` | 混合检索 (`POST /v1/search`) | `-q/--query`, `--all`, `--any`, `--exclude`, `--phrase`, `--pool` (默认 `core`，可选 `core` / `academic` / `news_archive` / `publicity`), `--doc-type` (常见 `notice` / `policy` / `guide` / `publicity` / `seminar`), `--audience` (使用**中文**，如 `本科生` / `研究生`，勿传英文), `--authority-min` (`1`..`3`), `--page-size` (`1`..`50`, 默认 `10`), `--cursor`, `--input-json`, `--stdin` |
+| `kbctl record <id...>` | 单条/批量读记录 (`GET /v1/records/{id}`) | `--meta-only`（与 `--max-chars`/`--offset-chars` 同传时以 `--meta-only` 为准）, `--max-chars` (`0` 不截断), `--offset-chars`, `--concurrency` (`1`..`10`, 默认 `4`), `--stdin`（按行读 ID，可与位置参数合并，且强制走批量输出结构） |
+
+> **过滤值注意**：服务端对未知的 `--pool` / `--doc-type` / `--audience` 不会报参数错误，而是静默返回空结果（退出码 `0`）；尤其 `--audience` 必须传中文名称（如 `本科生`）。
 
 ### 复杂检索 JSON 示例（`--input-json` / `--stdin`）
 ```json
@@ -90,7 +92,7 @@ kbctl record DOC-004049c93f0b2308 --max-chars 4000 --offset-chars 0
   },
   "pools": ["core"],
   "doc_types": ["notice"],
-  "audiences": ["undergraduate"],
+  "audiences": ["本科生"],
   "authority_min": 1,
   "page_size": 5
 }
@@ -105,16 +107,21 @@ kbctl record DOC-004049c93f0b2308 --max-chars 4000 --offset-chars 0
 {"ok":true,"command":"search","request_id":"...","data":{...}}
 ```
 - **注意单条与批量 `record` 的 `data` 差异**：
-  - 单条（且未传 `--stdin`）：`data` 直接为单条 `RecordView`（含 `_cli`）。
-  - 多条（或使用了 `--stdin`）：`data` 为 `{"total":N,"succeeded":S,"failed":F,"results":[{"id":"...","ok":true,"record":{...}}, {"id":"...","ok":false,"error":{...}}]}`，顶层 `ok` 在 `failed > 0` 时为 `false`。
+  - 单条（且未传 `--stdin`）：`data` 直接为单条 `RecordView`（含 `_cli`），顶层包含 `request_id`。
+  - 多条（或使用了 `--stdin`）：顶层省略 `request_id`，`data` 为 `{"total":N,"succeeded":S,"failed":F,"results":[{"id":"...","ok":true,"request_id":"...","record":{...}}, {"id":"...","ok":false,"request_id":"...","error":{...}}]}`，顶层 `ok` 在 `failed > 0` 时为 `false`。
 
 ### 错误信封（`stderr`）与退出码策略
+非静默失败时，`stderr` 输出：
+```json
+{"ok":false,"error":{"type":"...","code":"...","http_status":404,"message":"...","request_id":"...","hint":"..."}}
+```
+> **静默 `stderr` 规则**：**批量 `record`（多 ID 或 `--stdin`）无论部分失败还是全部失败**，以及 **`kbctl ready` 未就绪** 时，`stderr` 均静默，完整诊断/逐项错误都在 `stdout` JSON 中——**不要因退出码非 0 就丢弃 `stdout`**。
 
 | 退出码 | 错误类型 | Agent 处理策略 |
 |---|---|---|
 | `0` | 完全成功 | 正常解析 `stdout` JSON 中的 `data`。 |
-| `1` | 通用/服务端内部错误 (`internal_error`) | 查看 `stderr` 的 `error.message` 与 `request_id`；避免盲目死循环重试。 |
-| `2` | 参数或游标错误 (`validation_error`, HTTP 400/422) | 检查参数互斥/取值范围；若 `error.code == "invalid_cursor"`，去掉 `--cursor` 重新检索或确保翻页参数与上一页完全一致。 |
-| `3` | 服务或依赖不可用 (`network_error` / `dependency_unavailable`, HTTP 503) | 执行 `kbctl ready` 查看具体故障组件，确认 `--base-url` / `CCNU_KB_BASE_URL` 可达性或调大 `--timeout`。 |
-| `4` | 记录不存在或不可见 (`not_found`, HTTP 404) | 核对 `doc_id` 是否拼写正确，或通过 `kbctl info` 检查服务端 `app_mode` 可见性限制。 |
+| `1` | 通用/服务端内部错误 (`internal_error`) | 查看 `stderr` 的 `error.message` 与 `error.request_id`（若为批量 `record` 全败且错误类型混合，直接解析 `stdout` 中的 `data.results`）；避免盲目死循环重试。 |
+| `2` | 参数或游标错误 (`validation_error`, HTTP 400/422) | 检查参数互斥/取值范围/环境变量（`CCNU_KB_*`）；若 `error.code == "invalid_cursor"`，去掉 `--cursor` 重新检索或确保翻页参数与上一页完全一致。 |
+| `3` | 服务或依赖不可用 (`network_error` / `dependency_unavailable`, HTTP 503) | 执行 `kbctl ready` 查看具体故障组件，确认 `--base-url` / `CCNU_KB_BASE_URL` 可达性或调大 `--timeout`；注意 `kbctl ready` 未就绪或批量 `record` 全部 503 时详情在 `stdout`（`stderr` 静默）。 |
+| `4` | 记录不存在或不可见 (`not_found`, HTTP 404) | 核对 `doc_id` 是否拼写正确，或通过 `kbctl info` 检查服务端 `app_mode` 可见性限制；若为批量 `record` 全部 404 失败，直接解析 `stdout` 中的 `data.results`（`stderr` 静默）。 |
 | `5` | 批量读取部分成功 | **不要丢弃 `stdout`**：此时 `stderr` 静默，直接解析 `stdout` 中的 `data.results`，消费 `ok: true` 的记录并按项处理 `ok: false` 的错误。 |
