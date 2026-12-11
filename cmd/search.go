@@ -38,12 +38,13 @@ func newSearchCmd(app *App) *cobra.Command {
   kbctl search --all 转专业 --exclude 博士
   kbctl search --input-json '{"q":"转专业","pools":["core"],"page_size":5}'`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if inputJSON != "" && fromStdin {
+			inputJSONSet := cmd.Flags().Changed("input-json")
+			if inputJSONSet && fromStdin {
 				return newValidationError("--input-json 与 --stdin 不能同时使用", "请二选一")
 			}
 
 			var req client.SearchRequest
-			if inputJSON != "" || fromStdin {
+			if inputJSONSet || fromStdin {
 				if hasNormalSearchFlags(cmd, args) {
 					return newValidationError(
 						"使用 --input-json 或 --stdin 时不能同时传常规检索参数",
@@ -67,7 +68,7 @@ func newSearchCmd(app *App) *cobra.Command {
 				if len(req.Pools) == 0 {
 					req.Pools = []string{"core"}
 				}
-				if req.PageSize == 0 {
+				if !jsonHasKey(raw, "page_size") {
 					req.PageSize = 10
 				}
 			} else {
@@ -155,8 +156,65 @@ func hasNormalSearchFlags(cmd *cobra.Command, args []string) bool {
 	return false
 }
 
+func jsonHasKey(raw []byte, key string) bool {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return false
+	}
+	for k := range fields {
+		if strings.EqualFold(k, key) {
+			return true
+		}
+	}
+	return false
+}
+
+func cleanStringSlice(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if trimmed := strings.TrimSpace(s); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func normalizeSearchRequest(req *client.SearchRequest) {
+	if req.Q != nil {
+		q := strings.TrimSpace(*req.Q)
+		if q == "" {
+			req.Q = nil
+		} else {
+			req.Q = &q
+		}
+	}
+	if req.Keywords != nil {
+		req.Keywords.All = cleanStringSlice(req.Keywords.All)
+		req.Keywords.Any = cleanStringSlice(req.Keywords.Any)
+		req.Keywords.Exclude = cleanStringSlice(req.Keywords.Exclude)
+		req.Keywords.Phrases = cleanStringSlice(req.Keywords.Phrases)
+		if len(req.Keywords.All)+len(req.Keywords.Any)+len(req.Keywords.Exclude)+len(req.Keywords.Phrases) == 0 {
+			req.Keywords = nil
+		}
+	}
+	req.Pools = cleanStringSlice(req.Pools)
+	if len(req.Pools) == 0 {
+		req.Pools = []string{"core"}
+	}
+	req.DocTypes = cleanStringSlice(req.DocTypes)
+	req.Audiences = cleanStringSlice(req.Audiences)
+}
+
 func validateSearchRequest(req *client.SearchRequest) error {
-	hasQ := req.Q != nil && strings.TrimSpace(*req.Q) != ""
+	normalizeSearchRequest(req)
+
+	hasQ := req.Q != nil && *req.Q != ""
 	hasPositive := req.Keywords != nil && (len(req.Keywords.All) > 0 || len(req.Keywords.Any) > 0 || len(req.Keywords.Phrases) > 0)
 	if !hasQ && !hasPositive {
 		return newValidationError(

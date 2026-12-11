@@ -91,3 +91,91 @@ func TestGetRecordSuccessAnd404(t *testing.T) {
 		t.Fatalf("expected 404 record_not_found, got %v", err)
 	}
 }
+
+func TestGetRecordPathEscapingAndTrailingSlashBaseURL(t *testing.T) {
+	var rawPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rawPath = r.URL.EscapedPath()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(RecordDetail{ID: "DOC/1?x=2", Title: "转义测试"})
+	}))
+	defer srv.Close()
+
+	cli := New(srv.URL+"///", 5*time.Second, "")
+	rec, _, err := cli.GetRecord(context.Background(), "DOC/1?x=2")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if rawPath != "/v1/records/DOC%2F1%3Fx=2" {
+		t.Fatalf("expected escaped path, got %q", rawPath)
+	}
+	if rec.Title != "转义测试" {
+		t.Fatalf("unexpected record: %+v", rec)
+	}
+}
+
+func TestReadyz503NonJSONAnd500Errors(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Request-ID", "hdr-rid")
+		switch r.Header.Get("X-Request-ID") {
+		case "proxy-503":
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte("upstream bad gateway"))
+		case "err-500":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(""))
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true,"app_mode":"public","checks":{}}`))
+		}
+	}))
+	defer srv.Close()
+
+	// 503 with non-JSON proxy body falls back to APIError
+	_, _, err := New(srv.URL, 5*time.Second, "proxy-503").Readyz(context.Background())
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != 503 || apiErr.Code != "http_503" || apiErr.Message != "upstream bad gateway" || apiErr.RequestID != "hdr-rid" {
+		t.Fatalf("unexpected proxy-503 error: %#v", err)
+	}
+
+	// 500 with empty body falls back to status text and http_500 code
+	_, _, err = New(srv.URL, 5*time.Second, "err-500").Readyz(context.Background())
+	apiErr = nil
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != 500 || apiErr.Code != "http_500" || apiErr.Message != http.StatusText(500) {
+		t.Fatalf("unexpected err-500 error: %#v", err)
+	}
+}
+
+func TestParseAPIErrorFastAPIDetailFallback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Request-ID", "rid-422")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(`{"detail":[{"loc":["body","page_size"],"msg":"greater than 0"}]}`))
+	}))
+	defer srv.Close()
+
+	cli := New(srv.URL, 5*time.Second, "")
+	q := "转专业"
+	_, _, err := cli.Search(context.Background(), SearchRequest{Q: &q})
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("expected APIError, got %v", err)
+	}
+	if apiErr.StatusCode != 422 || apiErr.Code != "http_422" || apiErr.RequestID != "rid-422" || apiErr.Message == "" {
+		t.Fatalf("unexpected 422 APIError: %+v", apiErr)
+	}
+}
+
+func TestNetworkErrorOnUnreachableHost(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	closedURL := srv.URL
+	srv.Close()
+
+	cli := New(closedURL, 2*time.Second, "")
+	_, _, err := cli.Healthz(context.Background())
+	var netErr *NetworkError
+	if !errors.As(err, &netErr) {
+		t.Fatalf("expected NetworkError, got %T (%v)", err, err)
+	}
+}

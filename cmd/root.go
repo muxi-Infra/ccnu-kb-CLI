@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -40,9 +41,13 @@ func NewRootCmd(app *App) *cobra.Command {
 	defaultURL := envOrDefault("CCNU_KB_BASE_URL", "http://localhost:8000")
 	defaultFormat := envOrDefault("CCNU_KB_FORMAT", "json")
 	defaultTimeout := 15 * time.Second
-	if raw := os.Getenv("CCNU_KB_TIMEOUT"); raw != "" {
-		if parsed, err := time.ParseDuration(raw); err == nil && parsed > 0 {
+	rawEnvTimeout := strings.TrimSpace(os.Getenv("CCNU_KB_TIMEOUT"))
+	envTimeoutInvalid := false
+	if rawEnvTimeout != "" {
+		if parsed, err := time.ParseDuration(rawEnvTimeout); err == nil && parsed > 0 {
 			defaultTimeout = parsed
+		} else {
+			envTimeoutInvalid = true
 		}
 	}
 
@@ -53,6 +58,16 @@ func NewRootCmd(app *App) *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			baseURL := strings.TrimSpace(app.Opts.BaseURL)
+			parsedURL, err := url.Parse(baseURL)
+			if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
+				return newValidationError(
+					fmt.Sprintf("无效的 --base-url: %q", app.Opts.BaseURL),
+					"请提供完整的 http:// 或 https:// 地址，例如 http://localhost:8000",
+				)
+			}
+			app.Opts.BaseURL = baseURL
+
 			f := strings.ToLower(strings.TrimSpace(app.Opts.Format))
 			if f != "json" && f != "text" {
 				return newValidationError(
@@ -61,6 +76,12 @@ func NewRootCmd(app *App) *cobra.Command {
 				)
 			}
 			app.Opts.Format = f
+			if !cmd.Flags().Changed("timeout") && envTimeoutInvalid {
+				return newValidationError(
+					fmt.Sprintf("环境变量 CCNU_KB_TIMEOUT 无效: %q", rawEnvTimeout),
+					"请设置为正数时间间隔（例如 15s），或通过 --timeout 覆盖",
+				)
+			}
 			if app.Opts.Timeout <= 0 {
 				return newValidationError("--timeout 必须大于 0", "例如 --timeout 15s")
 			}
