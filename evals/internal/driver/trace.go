@@ -2,6 +2,7 @@ package driver
 
 import (
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"strings"
 )
@@ -12,6 +13,8 @@ type traceParser struct {
 	calls                map[string]toolRef
 	skillName, skillPath string
 	lastText             string
+	agyText              strings.Builder
+	agyTextStep          int
 }
 
 // ParseTrace extracts normalized skill-loading evidence, CLI calls with exit codes,
@@ -28,6 +31,7 @@ func ParseTrace(runner, stdout, stderr, skillName, skillPath string) Trace {
 	p := traceParser{
 		trace: Trace{Runner: runner, CLICalls: []CLICall{}, RawTrace: raw},
 		calls: make(map[string]toolRef), skillName: skillName, skillPath: skillPath,
+		agyTextStep: -1,
 	}
 	parsedAnyJSON := false
 
@@ -78,12 +82,20 @@ func (tr *Trace) detectSkillReads(skillName, skillPath string) {
 }
 
 type toolRef struct {
-	index    int
-	evidence string
+	index     int
+	evidence  string
+	toolName  string
+	hasOutput bool
 }
 
 func (p *traceParser) processJSONEvent(evt map[string]any) {
 	evtType := strings.ToLower(getString(evt, "type"))
+	if evtType == "" {
+		if agyEvent := strings.ToLower(getString(evt, "event")); agyEvent != "" {
+			p.processAgyEvent(agyEvent, evt)
+			return
+		}
+	}
 
 	// 1. Direct skill activation events (some CLIs emit explicit skill events).
 	if evtType == "turn.failed" || evtType == "error" || (evtType == "result" && evt["is_error"] == true) {
@@ -224,6 +236,8 @@ func (p *traceParser) inspectToolUse(obj map[string]any) {
 		path := firstNonEmpty(
 			getString(inputMap, "Path"),
 			getString(inputMap, "path"),
+			getString(inputMap, "AbsolutePath"),
+			getString(inputMap, "absolute_path"),
 			getString(inputMap, "file_path"),
 			getString(inputMap, "filepath"),
 			getString(inputMap, "target_file"),
@@ -291,6 +305,217 @@ func (p *traceParser) inspectToolResult(obj map[string]any) {
 	}
 	if known {
 		target.ExitCode = &code
+	}
+}
+
+func (p *traceParser) processAgyEvent(agyEvent string, evt map[string]any) {
+	switch agyEvent {
+	case "init":
+		return
+	case "step_update":
+		step, ok := evt["step_update"].(map[string]any)
+		if !ok {
+			return
+		}
+		p.processAgyStepUpdate(step)
+	case "result":
+		resObj, ok := evt["result"].(map[string]any)
+		if !ok {
+			resObj = evt
+		}
+		p.processAgyResult(resObj)
+	case "error":
+		msg := firstNonEmpty(anyToString(evt["error"]), getString(evt, "message"))
+		if strings.TrimSpace(msg) != "" {
+			p.trace.RunnerError = "runner error: " + strings.TrimSpace(msg)
+		} else if p.trace.RunnerError == "" {
+			p.trace.RunnerError = "runner reported error"
+		}
+	}
+}
+
+func (p *traceParser) processAgyStepUpdate(step map[string]any) {
+	stepType := strings.ToLower(getString(step, "step_type"))
+	state := strings.ToUpper(strings.TrimSpace(getString(step, "state")))
+	stepIdx, hasStepIdx := getInt(step, "step_index")
+
+	switch stepType {
+	case "agent_response":
+		if delta := getString(step, "text_delta"); delta != "" {
+			if hasStepIdx && stepIdx != p.agyTextStep {
+				p.agyText.Reset()
+				p.agyTextStep = stepIdx
+			}
+			p.agyText.WriteString(delta)
+			p.lastText = p.agyText.String()
+		} else if txt := getString(step, "text"); txt != "" {
+			p.lastText = txt
+		}
+	case "tool":
+		toolInfo, _ := step["tool_info"].(map[string]any)
+		if toolInfo == nil {
+			toolInfo = map[string]any{}
+		}
+		name := strings.ToLower(firstNonEmpty(
+			getString(toolInfo, "name"),
+			getString(step, "tool_name"),
+		))
+		callID := firstNonEmpty(
+			getString(toolInfo, "id"),
+			getString(toolInfo, "call_id"),
+			getString(toolInfo, "tool_use_id"),
+			getString(step, "call_id"),
+		)
+		if callID == "" && hasStepIdx {
+			callID = fmt.Sprintf("agy-step-%d", stepIdx)
+		}
+
+		inputMap := extractInputMap(toolInfo)
+		errMap, hasErrObj := toolInfo["error"].(map[string]any)
+		errStr := ""
+		if hasErrObj {
+			errStr = firstNonEmpty(getString(errMap, "message"), getString(errMap, "error"))
+		} else if s := getString(toolInfo, "error"); s != "" {
+			errStr = s
+		}
+		isError := hasErrObj || errStr != "" || state == "ERROR" || state == "FAILED" || state == "CANCELLED" || state == "DENIED"
+		output := extractToolResultContent(toolInfo)
+
+		if isSkillToolName(name) || isFileReadToolName(name) {
+			if isError {
+				if callID != "" {
+					delete(p.calls, callID)
+				}
+				return
+			}
+			if state != "DONE" && state != "" {
+				return
+			}
+			evidence := ""
+			if isSkillToolName(name) {
+				if matchesSkillRef(inputMap, p.skillName, p.skillPath) || matchesSkillRef(toolInfo, p.skillName, p.skillPath) {
+					evidence = "tool:" + name
+				}
+			} else {
+				path := firstNonEmpty(
+					getString(inputMap, "Path"),
+					getString(inputMap, "path"),
+					getString(inputMap, "AbsolutePath"),
+					getString(inputMap, "absolute_path"),
+					getString(inputMap, "file_path"),
+					getString(inputMap, "filepath"),
+					getString(inputMap, "target_file"),
+				)
+				if pathMatchesSkill(path, p.skillName, p.skillPath) {
+					evidence = "read_file:" + path
+				}
+			}
+			if evidence == "" {
+				return
+			}
+			if callID != "" {
+				p.calls[callID] = toolRef{index: -1, evidence: evidence, toolName: name, hasOutput: output != ""}
+			} else {
+				p.trace.SkillLoaded = true
+				p.trace.SkillEvidence = appendUnique(p.trace.SkillEvidence, evidence)
+			}
+			return
+		}
+
+		if isShellToolName(name) {
+			cmdStr := firstNonEmpty(
+				getString(inputMap, "CommandLine"),
+				getString(inputMap, "command"),
+				getString(inputMap, "cmd"),
+				getString(inputMap, "script"),
+			)
+			var target *CLICall
+			if callID != "" {
+				if ref, exists := p.calls[callID]; exists && ref.index >= 0 {
+					target = &p.trace.CLICalls[ref.index]
+				}
+			}
+			if target == nil {
+				if cmdStr == "" {
+					return
+				}
+				p.trace.CLICalls = append(p.trace.CLICalls, CLICall{Command: cmdStr})
+				idx := len(p.trace.CLICalls) - 1
+				if callID != "" {
+					p.calls[callID] = toolRef{index: idx, toolName: name}
+				}
+				target = &p.trace.CLICalls[idx]
+			} else if target.Command == "" && cmdStr != "" {
+				target.Command = cmdStr
+			}
+			if output != "" && target.Stdout == "" {
+				target.Stdout = output
+			}
+			if errStr != "" && target.Stderr == "" {
+				target.Stderr = errStr
+			}
+			code, known := getInt(toolInfo, "exit_code")
+			if !known {
+				code, known = getInt(step, "exit_code")
+			}
+			if !known && output != "" {
+				code, known = parseExitCodeFromText(output)
+			}
+			if !known && isError {
+				code, known = 1, true
+			}
+			if known {
+				target.ExitCode = &code
+			}
+		}
+	}
+}
+
+func (p *traceParser) processAgyResult(resObj map[string]any) {
+	response := firstNonEmpty(
+		getString(resObj, "response"),
+		getString(resObj, "result"),
+		getString(resObj, "text"),
+	)
+	if strings.TrimSpace(response) != "" {
+		p.lastText = response
+	}
+	status := strings.ToUpper(strings.TrimSpace(getString(resObj, "status")))
+	if status != "" && status != "SUCCESS" && status != "OK" && status != "COMPLETED" && p.trace.RunnerError == "" {
+		p.trace.RunnerError = "runner reported " + strings.ToLower(status)
+	}
+	if errVal, ok := resObj["error"]; ok && errVal != nil {
+		if msg := strings.TrimSpace(anyToString(errVal)); msg != "" {
+			p.trace.RunnerError = "runner error: " + msg
+		}
+	}
+	if deniedRaw, ok := resObj["denied_actions"].([]any); ok && len(deniedRaw) > 0 {
+		var actions []string
+		deniedRead := false
+		for _, item := range deniedRaw {
+			action := ""
+			if m, ok := item.(map[string]any); ok {
+				action = firstNonEmpty(getString(m, "action"), getString(m, "display_name"))
+			} else {
+				action = strings.TrimSpace(anyToString(item))
+			}
+			if action != "" {
+				actions = appendUnique(actions, action)
+				if isFileReadToolName(strings.ToLower(action)) || strings.EqualFold(action, "readfile") {
+					deniedRead = true
+				}
+			}
+		}
+		if deniedRead {
+			for id, ref := range p.calls {
+				if ref.evidence != "" && isFileReadToolName(ref.toolName) && !ref.hasOutput {
+					delete(p.calls, id)
+				}
+			}
+		}
+		if len(actions) > 0 && strings.TrimSpace(response) == "" && p.trace.RunnerError == "" {
+			p.trace.RunnerError = fmt.Sprintf("agy headless permission denied (%s); re-run with --agy-skip-permissions or configure permissions.allow", strings.Join(actions, ", "))
+		}
 	}
 }
 

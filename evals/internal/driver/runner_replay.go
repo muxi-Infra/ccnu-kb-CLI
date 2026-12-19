@@ -89,7 +89,7 @@ func runReplay(cfg Config, tc TestCase) Trace {
 				return saved
 			}
 			var event map[string]any
-			if json.Unmarshal(data, &event) != nil || getString(event, "type") == "" {
+			if json.Unmarshal(data, &event) != nil || (getString(event, "type") == "" && getString(event, "event") == "") {
 				return invalidReplay(fmt.Errorf("unrecognized trace %s", path))
 			}
 			data, _ = json.Marshal(event)

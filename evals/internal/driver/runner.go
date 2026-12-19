@@ -79,6 +79,17 @@ func executeCase(parent context.Context, cfg Config, tc TestCase) (tr Trace) {
 	switch cfg.Runner {
 	case "replay":
 		tr = runReplay(cfg, tc)
+		// Archived agy traces predating agy stream-json parser support have raw_trace
+		// populated while normalized fields are empty.
+		if tr.Runner == "agy" && !tr.SkillLoaded && len(tr.CLICalls) == 0 && strings.TrimSpace(tr.FinalOutput) == "" && strings.TrimSpace(tr.RawTrace) != "" {
+			reparsed := ParseTrace(tr.Runner, tr.RawTrace, "", cfg.SkillName, cfg.SkillPath)
+			reparsed.RunnerExitCode = tr.RunnerExitCode
+			if tr.RunnerError != "" {
+				reparsed.ParseError = tr.ParseError
+				reparsed.RunnerError = tr.RunnerError
+			}
+			tr = reparsed
+		}
 		// Archived traces may predate support for this shell's quoting.
 		if !tr.SkillLoaded {
 			tr.detectSkillReads(cfg.SkillName, cfg.SkillPath)
