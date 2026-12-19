@@ -93,6 +93,10 @@ kbctl record DOC-1 DOC-2 --meta-only --concurrency 4
 - `--mock-kb-server` 让评测提供的 `kbctl` 在校验参数后固定请求本地 Mock，保留模型生成的原始命令用于判分。它只作用于这个 CLI，模型请求、其他程序或直接 HTTP 请求仍可能访问网络。
 - 日志会遮盖配置的 API Key 和部分常见凭据。分享前仍需检查用例文本和 Trace 中的敏感内容。
 
+### 排查低通过率
+
+先看 `summary.json` 中的 `first_failure_types` 和 `first_command_match_rate`。默认连接真实服务，后端未启动或沙箱拒绝联网时，即使命令正确也会报 `network_error`。只评测调用方式时，建议新建批次并启用 `--mock-kb-server`。本地 Mock 也需要 Runner 能访问回环地址。超时前已记录的匹配命令计入命中率，整条用例仍为 `timeout`。复合命令中只有一次业务调用且返回结构化错误时，可以据此诊断失败，后续命令退出码 0 不能证明前面的调用成功。
+
 ### 批次、轮次和重试
 
 每个批次写入 `evals/runs/<run-id>/`，同一时间只允许一个写入进程。省略 `--run-id` 时使用 UTC 时间和 Runner 名。建议固定数据集、用例选择和后端环境，每次只更换模型或 Skill 中的一项，为每种组合新建批次。
