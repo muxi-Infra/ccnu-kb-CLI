@@ -21,9 +21,11 @@ func subprocessCommand(cfg Config, tc TestCase) (string, []string, error) {
 	var args []string
 	switch cfg.Runner {
 	case "agy":
-		args = []string{"-p", tc.Input, "--output-format", "stream-json", "--mode", "auto"}
+		args = []string{"-p", tc.Input, "--output-format", "stream-json"}
 		if cfg.AgySkipPermissions {
 			args = append(args, "--dangerously-skip-permissions")
+		} else {
+			args = append(args, "--mode", "auto")
 		}
 	case "claude":
 		args = []string{"-p", tc.Input, "--output-format", "stream-json", "--verbose"}
@@ -64,8 +66,8 @@ func runSubprocess(ctx context.Context, cfg Config, tc TestCase) Trace {
 	if err := evalrun.Populate(cfg.WorkDir, dir, cfg.SkillPath, cfg.mockURL); err != nil {
 		return executionError(cfg.Runner, err)
 	}
-	if cfg.Runner == "codex" {
-		if err := stageCodexSkill(cfg, dir); err != nil {
+	if cfg.Runner == "codex" || cfg.Runner == "agy" {
+		if err := stageAgentSkill(cfg, dir); err != nil {
 			return executionError(cfg.Runner, err)
 		}
 	}
@@ -121,7 +123,7 @@ func runSubprocess(ctx context.Context, cfg Config, tc TestCase) Trace {
 
 // Install only the selected skill for native discovery, without importing
 // the developer's other .agents files or requiring the model to use it.
-func stageCodexSkill(cfg Config, dir string) error {
+func stageAgentSkill(cfg Config, dir string) error {
 	if !evalrun.ValidID(cfg.SkillName) {
 		return fmt.Errorf("invalid skill name %q", cfg.SkillName)
 	}

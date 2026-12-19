@@ -13,7 +13,7 @@ func TestStageCodexSkill(t *testing.T) {
 	if err := os.WriteFile(cfg.skillFile(), []byte("华中师范大学"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := stageCodexSkill(cfg, dir); err != nil {
+	if err := stageAgentSkill(cfg, dir); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(filepath.Join(dir, ".agents", "skills", "kb", "SKILL.md"))
@@ -21,7 +21,7 @@ func TestStageCodexSkill(t *testing.T) {
 		t.Fatalf("staged skill = %q, %v", got, err)
 	}
 	cfg.SkillName = "../other"
-	if stageCodexSkill(cfg, dir) == nil {
+	if stageAgentSkill(cfg, dir) == nil {
 		t.Fatal("accepted path in skill name")
 	}
 }
