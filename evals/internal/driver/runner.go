@@ -71,6 +71,9 @@ func executeCase(parent context.Context, cfg Config, tc TestCase) (tr Trace) {
 			tr.RunnerExitCode = -1
 			tr.RunnerError = "timeout after " + cfg.Timeout.String()
 		}
+		if tr.Runner == "codex" {
+			restorePowerShellOutput(&tr, cfg)
+		}
 		redactTrace(&tr, cfg.OpenAIAPIKey)
 	}()
 	switch cfg.Runner {

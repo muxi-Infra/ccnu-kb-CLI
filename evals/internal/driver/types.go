@@ -11,11 +11,12 @@ type TestCase struct {
 
 // CLICall captures one shell/CLI invocation extracted from an execution trace.
 type CLICall struct {
-	Command  string `json:"command"`
-	Stdin    string `json:"stdin,omitempty"`
-	ExitCode *int   `json:"exit_code,omitempty"`
-	Stdout   string `json:"stdout,omitempty"`
-	Stderr   string `json:"stderr,omitempty"`
+	Command       string `json:"command"`
+	Stdin         string `json:"stdin,omitempty"`
+	ExitCode      *int   `json:"exit_code,omitempty"`
+	Stdout        string `json:"stdout,omitempty"`
+	Stderr        string `json:"stderr,omitempty"`
+	RestoredLines int    `json:"restored_lines,omitempty"`
 }
 
 // Trace is the normalized representation of one headless agent execution.
