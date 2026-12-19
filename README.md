@@ -72,33 +72,63 @@ kbctl record DOC-1 DOC-2 --meta-only --concurrency 4
 | 修改目标 | 相关文件 |
 |---|---|
 | 配置、数据集和结果字段 | `config.go`、`dataset.go`、`types.go` |
-| 批次恢复、并发执行和逐条保存 | `batch.go`、`executor.go` |
+| 批次恢复、并发执行和逐条保存 | `batch.go`、`history.go`、`executor.go` |
 | 后端选择、超时和日志脱敏 | `runner.go` |
 | 外部进程、OpenAI 工具调用和回放 | `runner_subprocess.go`、`runner_openai.go`、`openai_tools.go`、`runner_replay.go` |
-| Trace 解析与判分 | `trace.go`、`trace_fields.go`、`evaluator.go` |
-| 模拟服务与结果汇总 | `mock_server.go`、`report.go` |
+| Trace 解析与判分 | `trace.go`、`trace_fields.go`、`evaluator.go`、`cli_failure.go` |
+| 模拟服务、结果汇总与批次比较 | `mock_server.go`、`report.go`、`summary.go`、`compare.go` |
 
 仓库根目录的 `internal/evalrun/` 提供批次锁、原子写入、命令解析和临时工作目录等底层操作。
 
 ### 判分和执行范围
 
-- Runner 非零退出、空记录、损坏的 JSON、请求失败或超时会标记为 `error` 或 `timeout`，批次返回非零退出码。正常执行但断言未通过的用例标记为 `failed`，由 `--fail-under` 控制退出码。
+- 每行须有全部五个字段。拒绝未知字段、空输入、重复 ID、无效正则及类别与断言冲突的用例。无预期命令时显式填写 `"expected_cli_pattern": null`。
+- Runner 失败、Trace 解析失败、网络错误和服务不可用记为 `error`，超时记为 `timeout`。各轮最新结果中仍有这两类状态时，批次返回非零退出码。触发、命令匹配或 CLI 参数校验未通过记为 `failed`，由 `--fail-under` 控制退出码。
+- `failure_type` 区分失败原因。触发与命令分别判定，命令命中但服务不可用时，`cli_check.command_matched` 仍为 `true`。
 - Skill 触发情况应符合 `should_trigger`。失败的读取命令和回复中提及 Skill 不计入加载。
 - 有预期正则的用例需要匹配实际执行的 `kbctl` 命令并取得退出码 0。评测会识别常见 Shell 包装、Windows 引号路径和 `.\kbctl.exe`。复合命令只取最后一段的退出码作为成功依据。
-- 负样本不得调用 `kbctl`。应触发但正则为 `null` 的澄清用例还需有非空回复，脚本不判断回复的语义。
+- `help`、`--help`、`-h` 不计入业务命令。澄清用例允许查看帮助，禁止执行业务命令，并要求非空回复，脚本不判断回复的语义。负样本禁止任何 `kbctl` 调用，包括帮助。
 - OpenAI 的命令工具仅接受单条 `kbctl` 命令，直接调用本项目的 CLI 逻辑。需要 `--stdin` 时通过工具的 `stdin` 字段传入内容。
 - 外部 Runner 在独立临时目录中运行，使用源码、Skill 和 CLI 的副本。子进程仅继承选定的环境变量，使用本机已登录的 Runner。`agy` 默认保留权限检查。临时目录无法限制对绝对路径和网络的访问，外部 Runner 和 `--runner-cmd` 应来自可信来源。
 - `--mock-kb-server` 让评测提供的 `kbctl` 在校验参数后固定请求本地 Mock，保留模型生成的原始命令用于判分。它只作用于这个 CLI，模型请求、其他程序或直接 HTTP 请求仍可能访问网络。
 - 日志会遮盖配置的 API Key 和部分常见凭据。分享前仍需检查用例文本和 Trace 中的敏感内容。
 
-### 批次和断点续跑
+### 批次、轮次和重试
 
-每次运行创建 `evals/runs/<run-id>/`。可指定 `--run-id`，省略时使用 UTC 时间和 Runner 名。已有批次需要显式传入 `--resume`，同一批次仅允许一个写入进程。
+每个批次写入 `evals/runs/<run-id>/`，同一时间只允许一个写入进程。省略 `--run-id` 时使用 UTC 时间和 Runner 名。建议固定数据集、用例选择和后端环境，每次只更换模型或 Skill 中的一项，为每种组合新建批次。
 
-- `config.json` 保存运行设置、用例 ID、数据集和 Skill 摘要以及可获取的 Git 提交号。回放不依赖原来的代码版本。
-- `traces/<id>.json` 保存单条 Trace。`results.jsonl` 在每条用例完成时追加并同步到磁盘，正常结束后按数据集顺序整理。`summary.json` 保存完成批次的状态计数和总通过率。
-- 按 Ctrl+C 可停止。使用相同运行参数和批次 ID 加上 `--resume` 继续，允许调整并发数与通过率门槛。已判定的 `passed` 和 `failed` 保留，未完成、`error` 和 `timeout` 的用例重新执行。配置不匹配时请使用新批次。
-- 续跑以批次内的 `results.jsonl` 为准。写入中断留下的末尾残行会被忽略，已提交的行损坏则报错。显式指定的额外导出路径会覆盖原文件。
+| 操作 | 执行范围 | 对统计的影响 |
+|---|---|---|
+| 新建批次时指定 `--repeat N` | 每条用例独立执行 N 轮 | 每轮都计入首次通过率 |
+| `--append N` | 在已有批次追加 N 轮 | 增加独立样本 |
+| `--retry-failed` | 对每条用例每轮最新的 `failed`、`error` 或 `timeout` 各重试一次 | 保留首次结果，更新最终结果 |
+| `--resume` | 补齐中断的计划，并重试最新的 `error` 和 `timeout` | 跳过已完成的成功及断言失败，保留全部尝试 |
+
+四种操作互斥。继续已有批次时指定原 `--run-id`，保留原有模型、Skill、用例选择和运行设置，去掉 `--repeat`。并发数与门槛可调整。按 Ctrl+C 中断后先用 `--resume` 补齐计划，避免重复追加轮次。
+
+- `config.json` 记录用例 ID、模型、数据集摘要、Skill 版本标签、可读取的 SKILL.md 内容摘要及 Git 提交号等。更换配置时新建批次。`plan.json` 保存计划轮数和待完成的尝试编号。
+- `traces/<id>/002-001.json` 是第 2 轮首次尝试的完整 Trace，重试写入 `002-002.json`。原始事件、最终回复和命令输入输出只在 Trace 中保存。显式指定 `--traces-dir` 的非回放运行还会导出到 `<traces-dir>/<run-id>/<id>/`。
+- `results.jsonl` 按完成顺序逐条追加并同步到磁盘。每条记录含 `repeat_index`、`attempt`、`execution_reason`、命令和退出码、判分、耗时、相对批次目录的 `trace_path` 和 `trace_sha256`。续跑会校验历史行、Trace 摘要与判分，只忽略未以换行提交的末尾残行。可用 `--output` 按轮次、数据集顺序和尝试编号另行导出，指定文件会被覆盖。
+- `summary.json` 中的 `total` 为用例数乘以轮数。`first_attempt_pass_rate` 按各轮首次尝试计算，包含执行错误和超时，用于 `--fail-under`。`final_pass_rate` 和 `pass_rate` 按每轮最新尝试计算。重试不增加分母。例如一条用例运行两轮，首次结果一过一败，失败轮重试成功，首次通过率为 50%，最终通过率为 100%。
+- `cases` 列出每条用例各轮的首次、最终状态和通过率。按首次结果分为全部通过、部分通过（`unstable`）和从未通过。判断模型稳定性时应多轮实测，并结合 `first_infrastructure_error_rate` 和 `first_failure_types` 排查环境影响。单轮结果只能说明本次表现。
+
+### 对比不同模型和 Skill
+
+`--compare` 只读取已完成批次的汇总，以首个批次为基准，显示整体及用例首次通过率的差异（百分点）、最终通过率、波动用例数、命令匹配数和基础设施错误率。数据集摘要和所选用例必须相同，轮数可以不同。建议使用相同轮数和 Mock 设置，并显式指定模型。版本标签方便识别，实际使用的 Skill 文件由 `--skill-path` 指定。
+
+```powershell
+# 复用相同参数。PowerShell 的 @common 会展开参数数组
+$common = @("--runner", "openai", "--mock-kb-server", "--concurrency", "4")
+go run ./evals @common --run-id base --model gpt-4o-mini --skill-version v1 --repeat 3
+go run ./evals @common --run-id base --model gpt-4o-mini --skill-version v1 --append 2
+go run ./evals @common --run-id base --model gpt-4o-mini --skill-version v1 --retry-failed
+go run ./evals @common --run-id model-b --model gpt-4o --skill-version v1 --repeat 5
+# 将下面的路径换成第二版 SKILL.md 所在位置
+go run ./evals @common --run-id skill-b --model gpt-4o-mini --skill-path ./skills/v2/SKILL.md --skill-version v2 --repeat 5
+go run ./evals --compare base,model-b,skill-b --output comparison.json
+```
+
+回放默认选择第 1 轮最新已记录的尝试。指定 `--replay-round 2 --replay-attempt 1` 可复查第 2 轮首次结果。旧版平铺的 `<id>.json`、`.jsonl`、`.log` 和 `.txt` 仍可回放，旧版批次不支持直接续跑或比较。重复回放同一份 Trace 只会复算判分，无法测量模型的随机波动。
 
 ### 运行示例
 
@@ -129,11 +159,18 @@ go run ./evals/run_eval.go --runner replay --traces-dir evals/runs/smoke-01/trac
 | `--dataset` | `evals/dataset.jsonl` | 评测数据集路径 |
 | `--runs-dir` | `evals/runs` | 批次归档根目录 |
 | `--run-id` | 自动生成 | 使用字母、数字、下划线、连字符和非首尾的点 |
-| `--resume` | `false` | 配合 `--run-id` 继续运行 |
-| `--output` | 空 | 结束时额外导出结果 JSONL |
+| `--repeat` | `1` | 新批次中每条用例的轮数 |
+| `--resume` | `false` | 恢复指定批次的计划 |
+| `--append` | 未启用 | 为指定批次追加正整数轮 |
+| `--retry-failed` | `false` | 重试每轮最新未通过的用例 |
+| `--skill-version` | 空 | 便于识别的 Skill 版本标签 |
+| `--compare` | 空 | 逗号分隔的两个及以上批次 ID，可搭配 `--runs-dir` 和 `--output` |
+| `--output` | 空 | 导出全部尝试的 JSONL，比较模式下导出 JSON |
+| `--replay-round` | `1` | 回放来源的轮次 |
+| `--replay-attempt` | `0` | 回放来源的尝试编号，0 取最新 |
 | `--traces-dir` | 空 | 回放时作为输入目录，默认读 `evals/traces`。其他模式下额外导出 Trace |
 | `--only` | 空 | 仅运行指定用例 ID（逗号分隔，如 `hp-01,ec-01,nc-01`） |
 | `--model` | 空 | 覆盖无头后端使用的模型名称 |
 | `--concurrency` | `1` | 并发执行用例数 |
 | `--timeout` | `2m` | 单条用例超时时间 |
-| `--fail-under` | `0` | 总通过率（%）低于该阈值时返回非 0 退出码（便于 CI 门禁） |
+| `--fail-under` | `0` | 首次通过率（%）低于该阈值时返回非 0 退出码（便于 CI 门禁） |
