@@ -2,38 +2,9 @@ package driver
 
 import (
 	"fmt"
-	"path/filepath"
 	"sort"
 	"strings"
-
-	"ccnu-kb-cli/internal/evalrun"
 )
-
-func finishBatch(cfg Config, dir, path string, results []EvalResult) error {
-	if err := writeResults(path, results); err != nil {
-		return err
-	}
-	if cfg.OutputPath != "" && cfg.OutputPath != path {
-		if err := writeResults(cfg.OutputPath, results); err != nil {
-			return err
-		}
-	}
-	counts := map[string]int{"passed": 0, "failed": 0, "error": 0, "timeout": 0}
-	for _, r := range results {
-		counts[r.Status]++
-	}
-	passRate := printSummary(results, path, counts)
-	if err := evalrun.WriteJSON(filepath.Join(dir, "summary.json"), map[string]any{"total": len(results), "counts": counts, "pass_rate": passRate}); err != nil {
-		return err
-	}
-	if counts["error"]+counts["timeout"] > 0 {
-		return fmt.Errorf("%d execution errors, %d timeouts", counts["error"], counts["timeout"])
-	}
-	if passRate < cfg.FailUnder {
-		return fmt.Errorf("pass rate %.1f%% is below --fail-under %.1f%%", passRate, cfg.FailUnder)
-	}
-	return nil
-}
 
 func printCaseLine(r EvalResult) {
 	status := strings.ToUpper(r.Status)
@@ -42,8 +13,8 @@ func printCaseLine(r EvalResult) {
 	} else if r.Status == "failed" {
 		status = "FAIL"
 	}
-	fmt.Printf("[%s] %-6s %-13s trigger=%-5v skill_loaded=%-5v cli_calls=%d (%dms)\n",
-		status, r.ID, r.Category, r.ShouldTrigger, r.SkillLoaded, len(r.CLICalls), r.DurationMs)
+	fmt.Printf("[%s] %-6s %-13s round=%d attempt=%d trigger=%-5v skill_loaded=%-5v cli_calls=%d (%dms)\n",
+		status, r.ID, r.Category, r.RepeatIndex, r.Attempt, r.ShouldTrigger, r.SkillLoaded, len(r.CLICalls), r.DurationMs)
 	for _, reason := range r.FailureReasons {
 		fmt.Printf("       -> %s\n", reason)
 	}
@@ -103,7 +74,7 @@ func printSummary(results []EvalResult, outputPath string, counts map[string]int
 		fmt.Printf("  %-16s : %d/%d (%.1f%%)\n", c, st.passed, st.total, pct(st.passed, st.total))
 	}
 
-	fmt.Printf("Overall Pass Rate  : %d/%d (%.1f%%)\n", passed, total, overallRate)
+	fmt.Printf("Final Pass Rate    : %d/%d (%.1f%%)\n", passed, total, overallRate)
 	fmt.Println(strings.Repeat("-", 72))
 	return overallRate
 }

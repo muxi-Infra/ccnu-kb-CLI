@@ -3,6 +3,7 @@ package driver
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,14 @@ type Config struct {
 	RunsDir            string
 	RunID              string
 	Resume             bool
+	Repeat             int
+	Append             int
+	RetryFailed        bool
+	Compare            string
+	SkillVersion       string
+	ReplayRound        int
+	ReplayAttempt      int
+	replayIndex        map[string]EvalResult
 	mockURL            string
 	DatasetPath        string
 	OutputPath         string
@@ -37,6 +46,21 @@ type Config struct {
 }
 
 func (cfg *Config) prepare() ([]TestCase, error) {
+	if cfg.Repeat < 0 || cfg.Append < 0 || cfg.ReplayRound < 0 || cfg.ReplayAttempt < 0 || math.IsNaN(cfg.FailUnder) || cfg.FailUnder < 0 || cfg.FailUnder > 100 {
+		return nil, errors.New("invalid round, attempt or --fail-under value")
+	}
+	if (cfg.Resume && cfg.RetryFailed) || (cfg.Append > 0 && (cfg.Resume || cfg.RetryFailed)) || (cfg.existing() && cfg.Repeat > 1) {
+		return nil, errors.New("choose only one of --repeat, --resume, --append and --retry-failed")
+	}
+	if cfg.existing() && cfg.RunID == "" {
+		return nil, errors.New("continuing a batch requires --run-id")
+	}
+	if cfg.Repeat == 0 {
+		cfg.Repeat = 1
+	}
+	if cfg.ReplayRound == 0 {
+		cfg.ReplayRound = 1
+	}
 	var err error
 	cfg.WorkDir, err = filepath.Abs(cfg.WorkDir)
 	if err != nil {
@@ -60,7 +84,7 @@ func (cfg *Config) prepare() ([]TestCase, error) {
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 120 * time.Second
 	}
-	cfg.Concurrency = min(max(cfg.Concurrency, 1), len(cases))
+	cfg.Concurrency = max(cfg.Concurrency, 1)
 	if cfg.Runner == "openai" && cfg.Model == "" {
 		cfg.Model = envOrDefault("OPENAI_MODEL", "gpt-4o-mini")
 	}
@@ -72,6 +96,8 @@ func (cfg *Config) prepare() ([]TestCase, error) {
 	}
 	return cases, nil
 }
+
+func (cfg Config) existing() bool { return cfg.Resume || cfg.RetryFailed || cfg.Append > 0 }
 
 func envOrDefault(key, fallback string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {

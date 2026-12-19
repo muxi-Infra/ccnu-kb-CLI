@@ -36,8 +36,16 @@ func Unwrap(s string) string {
 // Commands returns simple shell segments in order. Only the last segment can
 // use the enclosing shell's exit status. Quoted separators are data.
 func Commands(command string) []string {
+	parts, _ := Split(command)
+	return parts
+}
+
+// Split also reports whether the last segment consumes a real pipe. A quoted
+// "|" or the shell's || operator cannot serve as stdin evidence.
+func Split(command string) ([]string, bool) {
 	s := Unwrap(command)
 	var result []string
+	var piped, lastPiped bool
 	add := func(part string) {
 		part = strings.TrimSpace(part)
 		if part == "" {
@@ -47,6 +55,7 @@ func Commands(command string) []string {
 			part = strings.TrimSpace("kbctl " + part[loc[1]:])
 		}
 		result = append(result, part)
+		lastPiped = piped
 	}
 	start := 0
 	var quote byte
@@ -70,17 +79,39 @@ func Commands(command string) []string {
 				continue
 			}
 			add(s[start:i])
+			piped = c == '|'
 			if i+1 < len(s) && (c == '&' || c == '|') && s[i+1] == c {
+				piped = false
 				i++
 			}
 			start = i + 1
 		}
 	}
 	add(s[start:])
-	return result
+	return result, lastPiped
 }
 
 func IsKB(s string) bool { return s == "kbctl" || strings.HasPrefix(s, "kbctl ") }
+
+// IsHelp classifies a normalized kbctl invocation without executing it.
+func IsHelp(s string) bool {
+	args, err := Args(s)
+	if err != nil {
+		return false
+	}
+	if args[0] == "help" {
+		return true
+	}
+	for _, arg := range args {
+		switch arg {
+		case "--":
+			return false
+		case "-h", "--help", "--help=true", "-h=true":
+			return true
+		}
+	}
+	return false
+}
 
 // Args accepts one kbctl invocation. It never expands variables, invokes a
 // shell, or uses a model-provided executable path.

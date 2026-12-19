@@ -99,6 +99,7 @@ func runSubprocess(ctx context.Context, cfg Config, tc TestCase) Trace {
 	trace := ParseTrace(cfg.Runner, stdout.String(), stderr.String(), cfg.SkillName, cfg.SkillPath)
 	trace.RunnerExitCode = exitCode
 	if runnerErr != "" {
+		trace.ParseError = false
 		trace.RunnerError = runnerErr
 	}
 	return trace

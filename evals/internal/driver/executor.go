@@ -2,10 +2,8 @@ package driver
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sync"
 	"time"
 )
@@ -18,38 +16,22 @@ type completedCase struct {
 
 // runPending has a single writer. The trace must be durable before the result
 // becomes a checkpoint, so a failed write leaves the case eligible for retry.
-func runPending(ctx context.Context, cfg Config, dir, path string, cases []TestCase, pending <-chan int, results []EvalResult) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0600)
+func (h *history) runPending(ctx context.Context, cfg Config, indices []int) error {
+	f, err := os.OpenFile(h.journal(), os.O_WRONLY|os.O_APPEND, 0600)
 	if err != nil {
 		return err
 	}
-	enc := json.NewEncoder(f)
-	execute := func(ctx context.Context, i int) Trace { return executeCase(ctx, cfg, cases[i]) }
-	commit := func(tc TestCase, item completedCase) error {
-		if err := saveTraceFile(filepath.Join(dir, "traces"), tc.ID, item.trace); err != nil {
-			return err
-		}
-		if cfg.Runner != "replay" && cfg.TracesDir != "" {
-			if err := saveTraceFile(cfg.TracesDir, tc.ID, item.trace); err != nil {
-				return err
-			}
-		}
-		result := EvaluateCase(tc, item.trace, cfg.SkillName)
-		result.DurationMs = item.elapsed
-		if err := enc.Encode(result); err != nil {
-			return err
-		}
-		if err := f.Sync(); err != nil {
-			return err
-		}
-		results[item.index] = result
-		printCaseLine(result)
-		return nil
+	pending := make(chan int, len(indices))
+	for _, i := range indices {
+		pending <- i
 	}
-	err = runWorkers(ctx, cfg.Concurrency, pending, execute, func(item completedCase) error {
-		tc := cases[item.index]
-		if err := commit(tc, item); err != nil {
-			return fmt.Errorf("commit case %s: %w", tc.ID, err)
+	close(pending)
+	execute := func(ctx context.Context, i int) Trace {
+		return executeCase(ctx, cfg, h.slots[i].Case)
+	}
+	err = runWorkers(ctx, min(cfg.Concurrency, len(indices)), pending, execute, func(item completedCase) error {
+		if err := h.commit(cfg, f, item); err != nil {
+			return fmt.Errorf("commit case %s: %w", h.slots[item.index].key(), err)
 		}
 		return nil
 	})

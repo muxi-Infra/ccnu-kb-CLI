@@ -4,7 +4,6 @@ package driver
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -18,15 +17,26 @@ import (
 // Run executes the selected cases and keeps the batch locked from recovery
 // through the final report. The caller owns cancellation and signal handling.
 func Run(ctx context.Context, cfg Config) error {
+	if err := cfg.validateExport(); err != nil {
+		return err
+	}
+	if cfg.Compare != "" {
+		return compareRuns(cfg)
+	}
 	cases, err := cfg.prepare()
 	if err != nil {
 		return err
+	}
+	if cfg.Runner == "replay" {
+		if err := cfg.indexReplay(); err != nil {
+			return err
+		}
 	}
 	manifest, err := batchManifest(cfg, cases)
 	if err != nil {
 		return err
 	}
-	dir, err := evalrun.OpenBatch(cfg.RunsDir, cfg.RunID, cfg.Resume, manifest)
+	dir, err := evalrun.OpenBatch(cfg.RunsDir, cfg.RunID, cfg.existing(), manifest)
 	if err != nil {
 		return err
 	}
@@ -36,41 +46,23 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	defer lock.Close()
 	fmt.Printf("[eval] run-id=%s runner=%s cases=%d concurrency=%d dir=%s\n", filepath.Base(dir), cfg.Runner, len(cases), cfg.Concurrency, dir)
-	path := filepath.Join(dir, "results.jsonl")
-	results := make([]EvalResult, len(cases))
-	if cfg.Resume {
-		if err := restoreResults(dir, path, cases, results); err != nil {
-			return err
-		}
-	}
-	// Compact away retryable failures and any partial trailing record before appending.
-	if err := writeResults(path, results); err != nil {
+	cfg.RunID = filepath.Base(dir)
+	h, pending, err := openHistory(dir, cfg, cases)
+	if err != nil {
 		return err
 	}
-	pending := make(chan int, len(cases))
-	for i, r := range results {
-		if r.ID == "" {
-			pending <- i
-		}
-	}
-	close(pending)
-	fmt.Printf("[eval] completed=%d pending=%d\n", len(cases)-len(pending), len(pending))
+	fmt.Printf("[eval] rounds=%d recorded=%d pending=%d\n", h.plan.Rounds, len(h.rows), len(pending))
 	if len(pending) > 0 {
-		if cfg.Resume {
-			if err := os.Remove(filepath.Join(dir, "summary.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-		}
 		if cfg.MockKBServer && cfg.Runner != "replay" {
 			srv := startMockKBServer()
 			defer srv.Close()
 			cfg.mockURL = srv.URL
 		}
-		if err := runPending(ctx, cfg, dir, path, cases, pending, results); err != nil {
+		if err := h.runPending(ctx, cfg, pending); err != nil {
 			return err
 		}
 	}
-	return finishBatch(cfg, dir, path, results)
+	return h.finish(cfg, manifest)
 }
 
 func batchManifest(cfg Config, cases []TestCase) (evalrun.Manifest, error) {
@@ -79,7 +71,7 @@ func batchManifest(cfg Config, cases []TestCase) (evalrun.Manifest, error) {
 		return evalrun.Manifest{}, err
 	}
 	m := evalrun.Manifest{
-		Version: 1, Runner: cfg.Runner, Model: cfg.Model,
+		Version: 2, SkillVersion: cfg.SkillVersion, Runner: cfg.Runner, Model: cfg.Model,
 		Dataset: evalrun.Digest(data), SkillName: cfg.SkillName, Mock: cfg.MockKBServer,
 		Timeout: cfg.Timeout, MaxTurns: cfg.MaxTurns, Sandbox: cfg.CodexSandbox, SkipPermissions: cfg.AgySkipPermissions,
 	}
@@ -99,38 +91,9 @@ func batchManifest(cfg Config, cases []TestCase) (evalrun.Manifest, error) {
 			m.Commit = strings.TrimSpace(string(commit))
 		}
 	}
-	settings, _ := json.Marshal([]string{cfg.WorkDir, cfg.SkillPath, cfg.RunnerCmd, cfg.OpenAIBaseURL, cfg.TracesDir, os.Getenv("CCNU_KB_BASE_URL")})
+	settings, _ := json.Marshal([]any{cfg.WorkDir, cfg.SkillPath, cfg.RunnerCmd, cfg.OpenAIBaseURL, cfg.TracesDir, os.Getenv("CCNU_KB_BASE_URL"), cfg.ReplayRound, cfg.ReplayAttempt})
 	m.Settings = evalrun.Digest(settings)
 	return m, nil
-}
-
-func restoreResults(dir, path string, cases []TestCase, results []EvalResult) error {
-	indices := make(map[string]int, len(cases))
-	for i, tc := range cases {
-		indices[tc.ID] = i
-	}
-	seen := map[string]bool{}
-	return evalrun.ReadJournal(path, func(r EvalResult) error {
-		i, ok := indices[r.ID]
-		if !ok || seen[r.ID] || r.Input != cases[i].Input {
-			return fmt.Errorf("unexpected or duplicate case %q", r.ID)
-		}
-		seen[r.ID] = true
-		switch r.Status {
-		case "passed", "failed":
-			if r.Passed != (r.Status == "passed") {
-				return fmt.Errorf("inconsistent status for %s", r.ID)
-			}
-			if _, err := os.Stat(filepath.Join(dir, "traces", r.ID+".json")); err != nil {
-				return fmt.Errorf("missing archived trace: %w", err)
-			}
-			results[i] = r
-		case "error", "timeout": // Retry infrastructure failures.
-		default:
-			return fmt.Errorf("invalid status for %s", r.ID)
-		}
-		return nil
-	})
 }
 
 func writeResults(path string, results []EvalResult) error {
@@ -151,4 +114,37 @@ func writeResults(path string, results []EvalResult) error {
 
 func saveTraceFile(dir, id string, trace Trace) error {
 	return evalrun.WriteJSON(filepath.Join(dir, id+".json"), trace)
+}
+
+func (cfg Config) validateExport() error {
+	if cfg.OutputPath == "" {
+		return nil
+	}
+	root := cfg.RunsDir
+	if root == "" {
+		root = filepath.Join(filepath.Dir(cfg.DatasetPath), "runs")
+		if cfg.Compare != "" {
+			root = filepath.Join("evals", "runs")
+		}
+	}
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return err
+	}
+	path, err := filepath.Abs(cfg.OutputPath)
+	if err != nil {
+		return err
+	}
+	rel, err := filepath.Rel(root, path)
+	if err == nil && filepath.IsLocal(rel) && filepath.Dir(rel) != "." {
+		switch strings.ToLower(filepath.Base(rel)) {
+		case "results.jsonl", "summary.json", "config.json", "plan.json", ".lock":
+			return fmt.Errorf("--output would overwrite batch metadata: %s", path)
+		}
+		components := strings.Split(filepath.ToSlash(rel), "/")
+		if strings.EqualFold(components[1], "traces") {
+			return fmt.Errorf("--output would overwrite a batch trace: %s", path)
+		}
+	}
+	return nil
 }

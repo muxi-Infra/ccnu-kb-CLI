@@ -41,7 +41,7 @@ func TestBatchResumeAndRetry(t *testing.T) {
 	if err := Run(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "execution errors") {
 		t.Fatalf("expected missing case error: %v", err)
 	}
-	for _, file := range []string{"config.json", "results.jsonl", "summary.json", "traces/hp-09.json", "traces/nc-01.json"} {
+	for _, file := range []string{"config.json", "results.jsonl", "summary.json", "plan.json", "traces/hp-09/001-001.json", "traces/nc-01/001-001.json"} {
 		if _, err := os.Stat(filepath.Join(dir, file)); err != nil {
 			t.Fatal(err)
 		}
@@ -58,13 +58,18 @@ func TestBatchResumeAndRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.FailUnder = 100
-	if err := Run(t.Context(), cfg); err != nil {
-		t.Fatal(err)
+	if err := Run(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "first-attempt") {
+		t.Fatalf("retry masked the initial error: %v", err)
 	}
 	rows := readResults(t, dir)
-	if len(rows) != 2 || rows[0].ID != "hp-09" || !rows[0].Passed || rows[1].FinalOutput != "original" {
+	if len(rows) != 3 || rows[2].ID != "hp-09" || rows[2].Attempt != 2 || !rows[2].Passed {
 		t.Fatal(rows)
 	}
+	data, err := os.ReadFile(filepath.Join(dir, "traces/nc-01/001-001.json"))
+	if err != nil || !strings.Contains(string(data), "original") {
+		t.Fatalf("original trace lost: %v", err)
+	}
+	cfg.FailUnder = 0
 	cfg.Model = "another"
 	if err := Run(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "mismatch") {
 		t.Fatalf("wrong model accepted: %v", err)
@@ -200,6 +205,12 @@ func TestCommitErrorAndJournalCorruption(t *testing.T) {
 	if err := os.WriteFile(path, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := Run(t.Context(), cfg); err == nil {
+		t.Fatal("accepted a truncated completed batch")
+	}
+	if err := os.Remove(filepath.Join(dir, "summary.json")); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Mkdir(filepath.Join(dir, "blocked"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +259,7 @@ func TestResumeLockAndTimeout(t *testing.T) {
 	if err := Run(t.Context(), cfg); err != nil {
 		t.Fatal(err)
 	}
-	if rows := readResults(t, dir); len(rows) != 1 || !rows[0].Passed {
+	if rows := readResults(t, dir); len(rows) != 2 || rows[0].Status != "timeout" || !rows[1].Passed {
 		t.Fatal(rows)
 	}
 }

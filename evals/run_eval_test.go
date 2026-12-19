@@ -11,6 +11,23 @@ import (
 	"ccnu-kb-cli/internal/evalrun"
 )
 
+func TestBatchFlags(t *testing.T) {
+	for _, args := range [][]string{{"--compare", ""}, {"--compare", "a,", "b"}, {"--run-id", "x", "--append", "2", "--resume"}, {"--retry-failed"}, {"--run-id", "x", "--resume", "--retry-failed"}} {
+		if err := run(t.Context(), flag.NewFlagSet("eval", flag.ContinueOnError), args); err == nil {
+			t.Error(args)
+		}
+	}
+	for _, args := range [][]string{{"--repeat", "0"}, {"--resume", "--repeat", "1"}, {"--append", "0"}, {"--compare", "a,b", "--only", "hp-01"}, {"--replay-round", "0"}, {"--replay-attempt", "-1"}} {
+		if _, err := parseFlags(flag.NewFlagSet("eval", flag.ContinueOnError), args); err == nil {
+			t.Error(args)
+		}
+	}
+	cfg, err := parseFlags(flag.NewFlagSet("eval", flag.ContinueOnError), []string{"--repeat", "3", "--skill-version", "v2", "--replay-attempt", "2"})
+	if err != nil || cfg.Repeat != 3 || cfg.SkillVersion != "v2" || cfg.ReplayAttempt != 2 {
+		t.Fatal(cfg, err)
+	}
+}
+
 func TestFlagDefaults(t *testing.T) {
 	const key = "example-key-private"
 	t.Setenv("OPENAI_API_KEY", key)

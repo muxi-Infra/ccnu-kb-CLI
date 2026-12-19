@@ -149,7 +149,7 @@ func TestEvaluateCaseKnownPassesFailuresAndBorderlines(t *testing.T) {
 			trace: Trace{
 				SkillLoaded: true,
 				CLICalls: []CLICall{
-					{Command: `kbctl search "跨学院转专业" --audience 本科生`, ExitCode: intPtr(3)},
+					{Command: `kbctl search "跨学院转专业" --audience 本科生`, ExitCode: intPtr(1)},
 				},
 			},
 			wantPass:       false,

@@ -38,6 +38,7 @@ func ParseTrace(runner, stdout, stderr, skillName, skillPath string) Trace {
 		}
 		var evt map[string]any
 		if err := json.Unmarshal([]byte(trimmed), &evt); err != nil {
+			p.trace.ParseError = true
 			p.trace.RunnerError = "invalid JSON event"
 			continue
 		}
@@ -58,6 +59,7 @@ func ParseTrace(runner, stdout, stderr, skillName, skillPath string) Trace {
 		}
 	}
 	if !parsedAnyJSON && (runner == "codex" || runner == "agy" || runner == "claude") {
+		p.trace.ParseError = true
 		p.trace.RunnerError = "missing structured runner output"
 	} else if !parsedAnyJSON && strings.TrimSpace(stdout) != "" {
 		// Fallback for unstructured custom text logs.

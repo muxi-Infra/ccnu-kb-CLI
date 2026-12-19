@@ -57,6 +57,7 @@ func redactTrace(t *Trace, key string) {
 	for i := range t.CLICalls {
 		c := &t.CLICalls[i]
 		c.Command = clean(c.Command)
+		c.Stdin = clean(c.Stdin)
 		c.Stdout = clean(c.Stdout)
 		c.Stderr = clean(c.Stderr)
 	}

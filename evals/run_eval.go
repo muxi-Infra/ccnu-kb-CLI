@@ -41,6 +41,13 @@ func parseFlags(fs *flag.FlagSet, args []string) (driver.Config, error) {
 	fs.StringVar(&cfg.RunsDir, "runs-dir", filepath.Join("evals", "runs"), "Batch archive root")
 	fs.StringVar(&cfg.RunID, "run-id", "", "Batch ID (default: timestamp and runner)")
 	fs.BoolVar(&cfg.Resume, "resume", false, "Resume --run-id, skipping completed assertions")
+	fs.IntVar(&cfg.Repeat, "repeat", 1, "Independent rounds for a new batch")
+	fs.IntVar(&cfg.Append, "append", 0, "Additional rounds for an existing --run-id")
+	fs.BoolVar(&cfg.RetryFailed, "retry-failed", false, "Retry each currently unsuccessful case/round in --run-id")
+	fs.StringVar(&cfg.SkillVersion, "skill-version", "", "Optional human-readable skill version (also records content digest)")
+	fs.StringVar(&cfg.Compare, "compare", "", "Compare completed run IDs (comma-separated), optionally export JSON with --output")
+	fs.IntVar(&cfg.ReplayRound, "replay-round", 1, "Round to read from a replay source")
+	fs.IntVar(&cfg.ReplayAttempt, "replay-attempt", 0, "Attempt to replay (0 selects the latest)")
 	fs.StringVar(&cfg.OutputPath, "output", "", "Optional additional results JSONL export")
 	fs.StringVar(&cfg.TracesDir, "traces-dir", "", "Replay source (default: evals/traces), or additional trace export directory")
 	fs.StringVar(&cfg.Runner, "runner", "auto", "Execution backend: auto | agy | codex | claude | openai | custom | replay")
@@ -58,9 +65,34 @@ func parseFlags(fs *flag.FlagSet, args []string) (driver.Config, error) {
 	fs.StringVar(&cfg.OpenAIBaseURL, "openai-base-url", "", "Base URL for --runner openai (defaults to OPENAI_BASE_URL or https://api.openai.com/v1)")
 	fs.StringVar(&cfg.OpenAIAPIKey, "openai-api-key", "", "API key for --runner openai (defaults to OPENAI_API_KEY)")
 	fs.IntVar(&cfg.MaxTurns, "max-turns", 6, "Max tool-calling turns per test case in --runner openai")
-	fs.Float64Var(&cfg.FailUnder, "fail-under", 0, "Exit non-zero if overall pass rate (%) is strictly below this threshold")
+	fs.Float64Var(&cfg.FailUnder, "fail-under", 0, "Exit non-zero if first-attempt pass rate (%) is below this threshold")
 	if err := fs.Parse(args); err != nil {
 		return cfg, err
+	}
+	if fs.NArg() > 0 {
+		return cfg, fmt.Errorf("unexpected positional argument %q", fs.Arg(0))
+	}
+	if wasSet(fs, "compare") && strings.TrimSpace(cfg.Compare) == "" {
+		return cfg, fmt.Errorf("--compare requires at least two run IDs")
+	}
+	if cfg.Repeat < 1 || cfg.ReplayRound < 1 || cfg.ReplayAttempt < 0 || cfg.Append <= 0 && wasSet(fs, "append") {
+		return cfg, fmt.Errorf("invalid round or attempt count")
+	}
+	if wasSet(fs, "repeat") && (cfg.Resume || cfg.RetryFailed || cfg.Append > 0) {
+		return cfg, fmt.Errorf("--repeat is for new batches only")
+	}
+	if cfg.Compare != "" {
+		var conflict string
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "compare", "runs-dir", "output":
+			default:
+				conflict = f.Name
+			}
+		})
+		if conflict != "" {
+			return cfg, fmt.Errorf("--compare is incompatible with --%s", conflict)
+		}
 	}
 	if cfg.OpenAIBaseURL == "" {
 		cfg.OpenAIBaseURL = strings.TrimSpace(os.Getenv("OPENAI_BASE_URL"))
@@ -72,4 +104,14 @@ func parseFlags(fs *flag.FlagSet, args []string) (driver.Config, error) {
 		cfg.OpenAIAPIKey = os.Getenv("OPENAI_API_KEY")
 	}
 	return cfg, nil
+}
+
+func wasSet(fs *flag.FlagSet, name string) bool {
+	found := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			found = true
+		}
+	})
+	return found
 }

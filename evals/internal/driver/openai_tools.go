@@ -119,7 +119,7 @@ func execLocalCommand(ctx context.Context, command, stdin, mock string) CLICall 
 	} else {
 		code = evalrun.RunKB(ctx, args, strings.NewReader(stdin), &stdout, &stderr, mock)
 	}
-	return CLICall{Command: command, ExitCode: &code, Stdout: stdout.String(), Stderr: stderr.String()}
+	return CLICall{Command: command, Stdin: stdin, ExitCode: &code, Stdout: stdout.String(), Stderr: stderr.String()}
 }
 
 func extractSkillDescription(skillBody string) string {

@@ -31,6 +31,7 @@ type Manifest struct {
 	Commit          string        `json:"git_commit,omitempty"`
 	Dataset         string        `json:"dataset_sha256"`
 	Skill           string        `json:"skill_sha256,omitempty"`
+	SkillVersion    string        `json:"skill_version,omitempty"`
 	SkillName       string        `json:"skill_name"`
 	Cases           []string      `json:"cases"`
 	Mock            bool          `json:"mock_kb_server"`
