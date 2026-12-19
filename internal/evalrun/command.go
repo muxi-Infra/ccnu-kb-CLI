@@ -9,7 +9,7 @@ import (
 )
 
 var (
-	shell      = regexp.MustCompile(`(?i)^(?:"(?:[^"]*[/\\])?|'(?:[^']*[/\\])?|(?:[^\s"']*[/\\])?)(?:powershell|pwsh|cmd|bash|sh|zsh)(?:\.exe)?["']?\s+(?:-[a-z]+\s+)*(?:-(?:c|lc|command)|/c)\s+(.+)$`)
+	shell      = regexp.MustCompile(`(?is)^(?:"(?:[^"]*[/\\])?|'(?:[^']*[/\\])?|(?:[^\s"']*[/\\])?)(?:powershell|pwsh|cmd|bash|sh|zsh)(?:\.exe)?["']?\s+(?:(?:-[a-z]+|/d)\s+)*(?:-(?:c|lc|command)|/c)\s+(.+)$`)
 	executable = regexp.MustCompile(`(?i)^(?:&\s*)?(?:"[^"]*[/\\]|'[^']*[/\\]|[^\s"']*[/\\]|["']?)kbctl(?:\.exe)?["']?(?:\s+|$)`)
 )
 
@@ -21,7 +21,9 @@ func Unwrap(s string) string {
 			break
 		}
 		s = strings.TrimSpace(m[1])
-		if len(s) >= 2 && (s[0] == '"' || s[0] == '\'') && s[0] == s[len(s)-1] {
+		if joined, ok := joinQuotedArg(s); ok {
+			s = joined
+		} else if len(s) >= 2 && (s[0] == '"' || s[0] == '\'') && s[0] == s[len(s)-1] {
 			if s[0] == '"' {
 				s = strings.ReplaceAll(s[1:len(s)-1], "\\\"", "\"")
 			} else {
@@ -31,6 +33,31 @@ func Unwrap(s string) string {
 		}
 	}
 	return s
+}
+
+// Codex renders one script argument as adjacent single/double quoted
+// fragments, switching quotes around $, backslashes and embedded quotes.
+// Only unwrap if the fragments account for the entire argument.
+func joinQuotedArg(s string) (string, bool) {
+	var b strings.Builder
+	for len(s) > 0 {
+		q := s[0]
+		if q != '"' && q != '\'' {
+			return "", false
+		}
+		i := 1
+		for ; i < len(s) && s[i] != q; i++ {
+			if q == '"' && s[i] == '\\' && i+1 < len(s) && (s[i+1] == '"' || s[i+1] == '\\') {
+				i++
+			}
+			b.WriteByte(s[i])
+		}
+		if i == len(s) || i+1 < len(s) && s[i+1] == q {
+			return "", false
+		}
+		s = s[i+1:]
+	}
+	return strings.TrimSpace(b.String()), true
 }
 
 // Commands returns simple shell segments in order. Only the last segment can

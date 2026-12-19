@@ -52,12 +52,7 @@ func ParseTrace(runner, stdout, stderr, skillName, skillPath string) Trace {
 			p.trace.SkillEvidence = appendUnique(p.trace.SkillEvidence, ref.evidence)
 		}
 	}
-	for _, call := range p.trace.CLICalls {
-		if call.ExitCode != nil && *call.ExitCode == 0 && commandReadsSkill(call.Command, skillName, skillPath) {
-			p.trace.SkillLoaded = true
-			p.trace.SkillEvidence = appendUnique(p.trace.SkillEvidence, "command_read_skill:"+call.Command)
-		}
-	}
+	p.trace.detectSkillReads(skillName, skillPath)
 	if !parsedAnyJSON && (runner == "codex" || runner == "agy" || runner == "claude") {
 		p.trace.ParseError = true
 		p.trace.RunnerError = "missing structured runner output"
@@ -71,6 +66,15 @@ func ParseTrace(runner, stdout, stderr, skillName, skillPath string) Trace {
 		p.trace.FinalOutput = strings.TrimSpace(stdout)
 	}
 	return p.trace
+}
+
+func (tr *Trace) detectSkillReads(skillName, skillPath string) {
+	for _, call := range tr.CLICalls {
+		if call.ExitCode != nil && *call.ExitCode == 0 && commandReadsSkill(call.Command, skillName, skillPath) {
+			tr.SkillLoaded = true
+			tr.SkillEvidence = appendUnique(tr.SkillEvidence, "command_read_skill:"+call.Command)
+		}
+	}
 }
 
 type toolRef struct {

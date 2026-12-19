@@ -75,7 +75,12 @@ func executeCase(parent context.Context, cfg Config, tc TestCase) (tr Trace) {
 	}()
 	switch cfg.Runner {
 	case "replay":
-		return runReplay(cfg, tc)
+		tr = runReplay(cfg, tc)
+		// Archived traces may predate support for this shell's quoting.
+		if !tr.SkillLoaded {
+			tr.detectSkillReads(cfg.SkillName, cfg.SkillPath)
+		}
+		return tr
 	case "openai":
 		return runOpenAI(ctx, cfg, tc)
 	default:
