@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -63,6 +64,19 @@ func runSubprocess(ctx context.Context, cfg Config, tc TestCase) Trace {
 	if err := evalrun.Populate(cfg.WorkDir, dir, cfg.SkillPath, cfg.mockURL); err != nil {
 		return executionError(cfg.Runner, err)
 	}
+	if cfg.Runner == "codex" {
+		if err := stageCodexSkill(cfg, dir); err != nil {
+			return executionError(cfg.Runner, err)
+		}
+	}
+	if cfg.Runner == "codex" && runtime.GOOS == "windows" {
+		// Constrained Language Mode can block Console.OutputEncoding.
+		// Native type writes the original file bytes to redirected stdout.
+		const note = "For UTF-8 text files on Windows, use cmd.exe /d /c type <path> as a standalone command without a PowerShell pipeline. Get-Content may emit legacy code-page bytes in this shell.\n"
+		if err := os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte(note), 0600); err != nil {
+			return executionError(cfg.Runner, err)
+		}
+	}
 	cfg.WorkDir = dir
 	bin, args, err := subprocessCommand(cfg, tc)
 	if err != nil {
@@ -103,6 +117,31 @@ func runSubprocess(ctx context.Context, cfg Config, tc TestCase) Trace {
 		trace.RunnerError = runnerErr
 	}
 	return trace
+}
+
+// Install only the selected skill for native discovery, without importing
+// the developer's other .agents files or requiring the model to use it.
+func stageCodexSkill(cfg Config, dir string) error {
+	if !evalrun.ValidID(cfg.SkillName) {
+		return fmt.Errorf("invalid skill name %q", cfg.SkillName)
+	}
+	path := cfg.skillFile()
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("expected a regular skill file: %s", path)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	dst := filepath.Join(dir, ".agents", "skills", cfg.SkillName)
+	if err := os.MkdirAll(dst, 0700); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dst, "SKILL.md"), body, 0600)
 }
 
 func shellQuote(s string) string {
