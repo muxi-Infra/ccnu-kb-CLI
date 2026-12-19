@@ -71,7 +71,7 @@ func batchManifest(cfg Config, cases []TestCase) (evalrun.Manifest, error) {
 		return evalrun.Manifest{}, err
 	}
 	m := evalrun.Manifest{
-		Version: 2, SkillVersion: cfg.SkillVersion, Runner: cfg.Runner, Model: cfg.Model,
+		Version: 3, SkillVersion: cfg.SkillVersion, Runner: cfg.Runner, Model: cfg.Model,
 		Dataset: evalrun.Digest(data), SkillName: cfg.SkillName, Mock: cfg.MockKBServer,
 		Timeout: cfg.Timeout, MaxTurns: cfg.MaxTurns, Sandbox: cfg.CodexSandbox, SkipPermissions: cfg.AgySkipPermissions,
 	}

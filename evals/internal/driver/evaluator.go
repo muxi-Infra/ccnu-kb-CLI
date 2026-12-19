@@ -50,6 +50,11 @@ func EvaluateCase(tc TestCase, trace Trace, skillName string) EvalResult {
 		reason := fmt.Sprintf("runner_error: %s", trace.RunnerError)
 		res.TriggerCheck = CheckResult{FailureType: res.FailureType, Reason: reason}
 		res.CLICheck = CheckResult{FailureType: res.FailureType, Reason: reason}
+		// A timeout can follow a completed command. Preserve that evidence
+		// for the command match metric without passing the interrupted turn.
+		if res.Status == "timeout" && tc.ExpectedCLIPattern != nil {
+			res.CLICheck.CommandMatched = evaluateCLI(tc, trace).CommandMatched
+		}
 		res.FailureReasons = append(res.FailureReasons, reason)
 		res.Passed = false
 		return res
@@ -141,6 +146,24 @@ func evaluateCLI(tc TestCase, trace Trace) CheckResult {
 		}
 		last := parts[len(parts)-1]
 		if !evalrun.IsKB(last) || evalrun.IsHelp(last) {
+			// A trailing shell command masks kbctl's exit status. Only
+			// attribute a structured error if there is a single kbctl call.
+			var business string
+			for _, part := range parts {
+				if evalrun.IsKB(part) && !evalrun.IsHelp(part) {
+					if business != "" {
+						business = ""
+						break
+					}
+					business = part
+				}
+			}
+			if business != "" && rx.MatchString(business) && (!result.CommandMatched || result.FailureType == "cli_nonzero_exit") {
+				if kind := structuredFailure(call); kind != "" {
+					result = failedCheck(kind, "matched command returned an error before the last shell segment")
+					result.CommandMatched = true
+				}
+			}
 			continue
 		}
 		if !rx.MatchString(last) && !((piped || call.Stdin != "") && rx.MatchString("| "+last)) {

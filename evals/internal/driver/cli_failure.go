@@ -11,6 +11,25 @@ import (
 // Read only structured CLI errors. Free text (including search hits) can
 // mention error names without indicating an actual service failure.
 func commandFailure(call CLICall) string {
+	if kind := structuredFailure(call); kind != "" {
+		return kind
+	}
+	if call.ExitCode == nil {
+		return "cli_nonzero_exit"
+	}
+	switch *call.ExitCode {
+	case cmd.ExitOK:
+		return ""
+	case cmd.ExitUnavailable:
+		return "service_unavailable"
+	case cmd.ExitValidation:
+		return "cli_validation_error"
+	default:
+		return "cli_nonzero_exit"
+	}
+}
+
+func structuredFailure(call CLICall) string {
 	for _, stream := range []string{call.Stderr, call.Stdout} {
 		if kind := envelopeFailure(stream); kind != "" {
 			return kind
@@ -27,19 +46,7 @@ func commandFailure(call CLICall) string {
 			}
 		}
 	}
-	if call.ExitCode == nil {
-		return "cli_nonzero_exit"
-	}
-	switch *call.ExitCode {
-	case cmd.ExitOK:
-		return ""
-	case cmd.ExitUnavailable:
-		return "service_unavailable"
-	case cmd.ExitValidation:
-		return "cli_validation_error"
-	default:
-		return "cli_nonzero_exit"
-	}
+	return ""
 }
 
 func envelopeFailure(raw string) string {
