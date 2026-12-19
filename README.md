@@ -89,7 +89,7 @@ kbctl record DOC-1 DOC-2 --meta-only --concurrency 4
 - 有预期正则的用例需要匹配实际执行的 `kbctl` 命令并取得退出码 0。评测会识别常见 Shell 包装、Windows 引号路径和 `.\kbctl.exe`。复合命令只取最后一段的退出码作为成功依据。
 - `help`、`--help`、`-h` 不计入业务命令。澄清用例允许查看帮助，禁止执行业务命令，并要求非空回复，脚本不判断回复的语义。负样本禁止任何 `kbctl` 调用，包括帮助。
 - OpenAI 的命令工具仅接受单条 `kbctl` 命令，直接调用本项目的 CLI 逻辑。需要 `--stdin` 时通过工具的 `stdin` 字段传入内容。
-- 外部 Runner 在独立临时目录中运行，使用源码、Skill 和 CLI 的副本。子进程仅继承选定的环境变量，使用本机已登录的 Runner。`agy` 默认保留权限检查。临时目录无法限制对绝对路径和网络的访问，外部 Runner 和 `--runner-cmd` 应来自可信来源。
+- 外部 Runner 在独立临时目录中运行，使用源码、Skill 和 CLI 的副本。子进程仅继承选定的环境变量，使用本机已登录的 Runner。`agy` 默认保留权限检查；在不支持 `--mode auto` 沙箱的 Windows 环境中无头运行 `agy` 时，需传 `--agy-skip-permissions` 或在 `agy` 的 `settings.json` 中配置 `permissions.allow`，否则工具调用会被自动拒绝。临时目录无法限制对绝对路径和网络的访问，外部 Runner 和 `--runner-cmd` 应来自可信来源。
 - `--mock-kb-server` 让评测提供的 `kbctl` 在校验参数后固定请求本地 Mock，保留模型生成的原始命令用于判分。它只作用于这个 CLI，模型请求、其他程序或直接 HTTP 请求仍可能访问网络。
 - 日志会遮盖配置的 API Key 和部分常见凭据。分享前仍需检查用例文本和 Trace 中的敏感内容。
 
@@ -137,8 +137,8 @@ go run ./evals --compare base,model-b,skill-b --output comparison.json
 ### 运行示例
 
 ```powershell
-# 使用本机 agy 无头运行（--mock-kb-server 可在无真实后端时提供本地模拟服务）
-go run ./evals/run_eval.go --runner agy --mock-kb-server
+# 使用本机 agy 无头运行（--mock-kb-server 可在无真实后端时提供本地模拟服务；不支持沙箱时加 --agy-skip-permissions）
+go run ./evals/run_eval.go --runner agy --mock-kb-server --agy-skip-permissions
 
 # 新建指定批次，按 Ctrl+C 停止后可用下一条命令继续
 go run ./evals/run_eval.go --runner codex --mock-kb-server --only hp-01,ec-01,nc-01 --run-id smoke-01
