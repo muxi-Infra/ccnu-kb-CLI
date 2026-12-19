@@ -1,10 +1,9 @@
-package main
+package driver
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -136,17 +135,6 @@ func TestSecretsAndIsolation(t *testing.T) {
 	const key = "example-key-private"
 	t.Setenv("OPENAI_API_KEY", key)
 	t.Setenv("PRIVATE_TOKEN", key)
-	oldFlags, oldArgs := flag.CommandLine, os.Args
-	defer func() { flag.CommandLine = oldFlags; os.Args = oldArgs }()
-	flag.CommandLine = flag.NewFlagSet("test", flag.ContinueOnError)
-	os.Args = []string{"test"}
-	cfg := parseFlags()
-	var buf bytes.Buffer
-	flag.CommandLine.SetOutput(&buf)
-	flag.PrintDefaults()
-	if cfg.AgySkipPermissions || cfg.OpenAIAPIKey != key || strings.Contains(buf.String(), key) {
-		t.Fatal("unsafe flag defaults")
-	}
 	if strings.Contains(strings.Join(evalrun.Environment(t.TempDir(), ""), " "), key) {
 		t.Fatal("secret in child env")
 	}
@@ -186,7 +174,7 @@ func TestOpenAIMaxTurns(t *testing.T) {
 		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"1","function":{"name":"load_skill","arguments":"{\"name\":\"kb\"}"}}]}}]}`)
 	}))
 	defer srv.Close()
-	cfg := Config{SkillName: "kb", SkillPath: "../skills/ccnu-kb-cli/SKILL.md", OpenAIBaseURL: srv.URL, MaxTurns: 1, Timeout: time.Second * 5}
+	cfg := Config{SkillName: "kb", SkillPath: "../../../skills/ccnu-kb-cli/SKILL.md", OpenAIBaseURL: srv.URL, MaxTurns: 1, Timeout: time.Second * 5}
 	tr := runOpenAI(t.Context(), cfg, TestCase{})
 	if !tr.SkillLoaded || tr.RunnerError == "" {
 		t.Fatal(tr)

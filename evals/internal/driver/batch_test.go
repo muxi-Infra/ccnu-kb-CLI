@@ -1,4 +1,4 @@
-package main
+package driver
 
 import (
 	"context"
@@ -20,7 +20,7 @@ import (
 func replayConfig(t *testing.T) Config {
 	t.Helper()
 	root := t.TempDir()
-	return Config{Runner: "replay", RunsDir: filepath.Join(root, "runs"), RunID: "batch-1", DatasetPath: "dataset.jsonl", TracesDir: filepath.Join(root, "source"), OnlyIDs: "hp-09,nc-01", Concurrency: 2, SkillName: "ccnu-kb-cli"}
+	return Config{Runner: "replay", RunsDir: filepath.Join(root, "runs"), RunID: "batch-1", DatasetPath: "../../dataset.jsonl", TracesDir: filepath.Join(root, "source"), OnlyIDs: "hp-09,nc-01", Concurrency: 2, SkillName: "ccnu-kb-cli"}
 }
 
 func readResults(t *testing.T, dir string) []EvalResult {
@@ -38,7 +38,7 @@ func TestBatchResumeAndRetry(t *testing.T) {
 	if err := saveTraceFile(cfg.TracesDir, "nc-01", Trace{Runner: "codex", FinalOutput: "original"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := run(cfg); err == nil || !strings.Contains(err.Error(), "execution errors") {
+	if err := Run(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "execution errors") {
 		t.Fatalf("expected missing case error: %v", err)
 	}
 	for _, file := range []string{"config.json", "results.jsonl", "summary.json", "traces/hp-09.json", "traces/nc-01.json"} {
@@ -46,7 +46,7 @@ func TestBatchResumeAndRetry(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := run(cfg); err == nil {
+	if err := Run(t.Context(), cfg); err == nil {
 		t.Fatal("overwrote an existing batch")
 	}
 	cfg.Resume = true
@@ -58,7 +58,7 @@ func TestBatchResumeAndRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.FailUnder = 100
-	if err := run(cfg); err != nil {
+	if err := Run(t.Context(), cfg); err != nil {
 		t.Fatal(err)
 	}
 	rows := readResults(t, dir)
@@ -66,16 +66,16 @@ func TestBatchResumeAndRetry(t *testing.T) {
 		t.Fatal(rows)
 	}
 	cfg.Model = "another"
-	if err := run(cfg); err == nil || !strings.Contains(err.Error(), "mismatch") {
+	if err := Run(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "mismatch") {
 		t.Fatalf("wrong model accepted: %v", err)
 	}
 	cfg.Model = ""
 	cfg.OnlyIDs = "nc-01"
-	if err := run(cfg); err == nil {
+	if err := Run(t.Context(), cfg); err == nil {
 		t.Fatal("wrong cases accepted")
 	}
 	cfg.RunID = ""
-	if err := run(cfg); err == nil {
+	if err := Run(t.Context(), cfg); err == nil {
 		t.Fatal("resume without ID accepted")
 	}
 }
@@ -94,13 +94,13 @@ func TestInterruptedBatch(t *testing.T) {
 	defer srv.Close()
 	cfg := replayConfig(t)
 	cfg.Runner = "openai"
-	cfg.SkillPath = "../skills/ccnu-kb-cli/SKILL.md"
+	cfg.SkillPath = "../../../skills/ccnu-kb-cli/SKILL.md"
 	cfg.OpenAIBaseURL = srv.URL
 	cfg.OpenAIAPIKey = "fake-token-not-for-logs"
 	cfg.Concurrency = 1
 	cfg.Timeout = time.Second * 10
 	dir := filepath.Join(cfg.RunsDir, cfg.RunID)
-	if err := runContext(ctx, cfg); !errors.Is(err, context.Canceled) {
+	if err := Run(ctx, cfg); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 	rows := readResults(t, dir)
@@ -118,10 +118,10 @@ func TestInterruptedBatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.Resume = true
-	if err := run(cfg); err != nil {
+	if err := Run(t.Context(), cfg); err != nil {
 		t.Fatal(err)
 	}
-	if err := run(cfg); err != nil {
+	if err := Run(t.Context(), cfg); err != nil {
 		t.Fatal(err)
 	}
 	rows = readResults(t, dir)
@@ -141,7 +141,7 @@ func TestInterruptedBatch(t *testing.T) {
 		t.Fatal("bad summary", string(raw))
 	}
 	cfg.FailUnder = 100
-	if err := run(cfg); err == nil {
+	if err := Run(t.Context(), cfg); err == nil {
 		t.Fatal("resumed failed assertions ignored")
 	}
 }
@@ -185,7 +185,7 @@ func TestCommitErrorAndJournalCorruption(t *testing.T) {
 	if err := saveTraceFile(cfg.TracesDir, "nc-01", Trace{Runner: "codex", FinalOutput: "ok"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := run(cfg); err != nil {
+	if err := Run(t.Context(), cfg); err != nil {
 		t.Fatal(err)
 	}
 	dir := filepath.Join(cfg.RunsDir, cfg.RunID)
@@ -194,7 +194,7 @@ func TestCommitErrorAndJournalCorruption(t *testing.T) {
 	if err := os.WriteFile(path, []byte("bad line\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := run(cfg); err == nil || !strings.Contains(err.Error(), "line 1") {
+	if err := Run(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "line 1") {
 		t.Fatalf("bad journal accepted: %v", err)
 	}
 	if err := os.WriteFile(path, nil, 0600); err != nil {
@@ -209,7 +209,7 @@ func TestCommitErrorAndJournalCorruption(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "traces"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := run(cfg); err == nil || !strings.Contains(err.Error(), "commit case") {
+	if err := Run(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "commit case") {
 		t.Fatalf("missing write error: %v", err)
 	}
 	if rows := readResults(t, dir); len(rows) != 0 {
@@ -224,7 +224,7 @@ func TestResumeLockAndTimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := filepath.Join(cfg.RunsDir, cfg.RunID)
-	if err := run(cfg); err == nil {
+	if err := Run(t.Context(), cfg); err == nil {
 		t.Fatal("timeout did not fail batch")
 	}
 	if rows := readResults(t, dir); len(rows) != 1 || rows[0].Status != "timeout" {
@@ -235,7 +235,7 @@ func TestResumeLockAndTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = run(cfg)
+	err = Run(t.Context(), cfg)
 	if closeErr := lock.Close(); closeErr != nil {
 		t.Fatal(closeErr)
 	}
@@ -245,7 +245,7 @@ func TestResumeLockAndTimeout(t *testing.T) {
 	if err := saveTraceFile(cfg.TracesDir, "nc-01", Trace{Runner: "codex", FinalOutput: "ok"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := run(cfg); err != nil {
+	if err := Run(t.Context(), cfg); err != nil {
 		t.Fatal(err)
 	}
 	if rows := readResults(t, dir); len(rows) != 1 || !rows[0].Passed {

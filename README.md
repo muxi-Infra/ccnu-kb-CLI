@@ -63,7 +63,22 @@ kbctl record DOC-1 DOC-2 --meta-only --concurrency 4
 仓库在 `evals/` 目录下提供了面向 `ccnu-kb-cli` Skill 与 `kbctl` CLI 的初始评测数据集和无头自动化评测脚本：
 
 - `evals/dataset.jsonl`：20 条合成评测用例（10 条 `happy_path`、5 条 `edge_case`、5 条 `negative_case`），包含 `id`、`category`、`input`、`should_trigger`、`expected_cli_pattern` 字段。
-- `evals/run_eval.go` 负责执行用例和判分。用 `go test -v ./evals/...` 运行离线测试。
+- `evals/run_eval.go` 是命令行入口。可以用 `go run ./evals` 或 `go run ./evals/run_eval.go` 启动，两个入口接受相同参数。用 `go test -v ./evals/...` 运行全部离线评测测试。
+
+### 评测代码结构
+
+从 `evals/internal/driver/batch.go` 的 `Run` 开始阅读执行流程。下表中的文件均在该目录下。
+
+| 修改目标 | 相关文件 |
+|---|---|
+| 配置、数据集和结果字段 | `config.go`、`dataset.go`、`types.go` |
+| 批次恢复、并发执行和逐条保存 | `batch.go`、`executor.go` |
+| 后端选择、超时和日志脱敏 | `runner.go` |
+| 外部进程、OpenAI 工具调用和回放 | `runner_subprocess.go`、`runner_openai.go`、`openai_tools.go`、`runner_replay.go` |
+| Trace 解析与判分 | `trace.go`、`trace_fields.go`、`evaluator.go` |
+| 模拟服务与结果汇总 | `mock_server.go`、`report.go` |
+
+仓库根目录的 `internal/evalrun/` 提供批次锁、原子写入、命令解析和临时工作目录等底层操作。
 
 ### 判分和执行范围
 

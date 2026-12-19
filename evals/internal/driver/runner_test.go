@@ -1,0 +1,77 @@
+package driver
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestSubprocessCommand(t *testing.T) {
+	for _, tt := range []struct {
+		runner string
+		args   []string
+	}{
+		{"agy", []string{"-p", "my prompt", "--output-format", "stream-json", "--mode", "auto", "--model", "test"}},
+		{"claude", []string{"-p", "my prompt", "--output-format", "stream-json", "--verbose", "--model", "test"}},
+		{"codex", []string{"exec", "--json", "--ephemeral", "--skip-git-repo-check", "-C", "work dir", "-s", "read-only", "-m", "test", "my prompt"}},
+	} {
+		t.Run(tt.runner, func(t *testing.T) {
+			cfg := Config{Runner: tt.runner, Model: "test", WorkDir: "work dir", CodexSandbox: "read-only"}
+			bin, args, err := subprocessCommand(cfg, TestCase{Input: "my prompt"})
+			if err != nil || bin != tt.runner || !slices.Equal(args, tt.args) {
+				t.Fatalf("unexpected invocation: %q %q, %v", bin, args, err)
+			}
+		})
+	}
+}
+
+func TestOpenAIToolConversation(t *testing.T) {
+	mock := startMockKBServer()
+	defer mock.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req chatCompletionReq
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			w.WriteHeader(400)
+			return
+		}
+		if r.URL.Path != "/chat/completions" || r.Header.Get("Authorization") != "Bearer test-token" || req.Model != "test" || len(req.Tools) != 2 {
+			t.Error("incorrect request")
+		}
+		switch len(req.Messages) {
+		case 2:
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"a","type":"function","function":{"name":"load_skill","arguments":"{\"name\":\"ccnu-kb-cli\"}"}}]}}]}`)
+		case 4:
+			if m := req.Messages[3]; m.Role != "tool" || m.ToolCallID != "a" || !strings.Contains(anyToString(m.Content), "kbctl") {
+				t.Error("missing skill response")
+			}
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"b","type":"function","function":{"name":"run_command","arguments":"{\"command\":\"kbctl info\"}"}}]}}]}`)
+		case 6:
+			if m := req.Messages[5]; m.Role != "tool" || m.ToolCallID != "b" || !strings.Contains(anyToString(m.Content), "0.2.0-mock") {
+				t.Error("missing CLI response")
+			}
+			fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"ok"}}]}`)
+		default:
+			t.Errorf("message count: %d", len(req.Messages))
+			w.WriteHeader(400)
+		}
+	}))
+	defer srv.Close()
+	cfg := Config{Runner: "openai", SkillName: "ccnu-kb-cli", SkillPath: "../../../skills/ccnu-kb-cli/SKILL.md",
+		OpenAIBaseURL: srv.URL, OpenAIAPIKey: "test-token", Model: "test", MaxTurns: 3, Timeout: 5 * time.Second, mockURL: mock.URL}
+	tc := TestCase{Input: "info", ShouldTrigger: true, ExpectedCLIPattern: strPtr("^kbctl info$")}
+	tr := executeCase(t.Context(), cfg, tc)
+	res := EvaluateCase(tc, tr, cfg.SkillName)
+	if !res.Passed || tr.FinalOutput != "ok" || len(tr.CLICalls) != 1 {
+		t.Fatalf("unexpected result: %s %v", res.Status, res.FailureReasons)
+	}
+	var events []json.RawMessage
+	if err := json.Unmarshal([]byte(tr.RawTrace), &events); err != nil || len(events) != 5 {
+		t.Fatalf("trace events: %d, %v", len(events), err)
+	}
+}
