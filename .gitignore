@@ -13,3 +13,9 @@ coverage.out
 
 # 本地 Agent 技能与配置
 .qoder/
+
+# 忽略评测运行产物和临时日志
+evals/results*.jsonl
+evals/review.html
+evals/logs/
+evals/traces/
