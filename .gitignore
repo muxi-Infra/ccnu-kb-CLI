@@ -10,3 +10,6 @@ kbctl-*
 coverage.out
 .env
 .DS_Store
+
+# 本地 Agent 技能与配置
+.qoder/

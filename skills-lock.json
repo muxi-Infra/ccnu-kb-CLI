@@ -1,0 +1,40 @@
+{
+  "skills": {
+    "error-discovery": {
+      "commit": "80d5f7b0127c7572ed9e9339937adbfd7240ffeb",
+      "computedHash": "4fc622aea4e3f4a366dc8626d0bf84b24b1b43f6bc3a422cfa5110f1628fcf40",
+      "skillPath": "skills/error-discovery/SKILL.md",
+      "source": "ai-evals-course/evals-skills",
+      "sourceType": "github"
+    },
+    "evals-start": {
+      "commit": "80d5f7b0127c7572ed9e9339937adbfd7240ffeb",
+      "computedHash": "40e3cb675d6fbd50c03a2d50c85e26ad8dfcccc8e896b7b53a503ddf4bbf46d1",
+      "skillPath": "skills/evals-start/SKILL.md",
+      "source": "ai-evals-course/evals-skills",
+      "sourceType": "github"
+    },
+    "generate-synthetic-data": {
+      "commit": "80d5f7b0127c7572ed9e9339937adbfd7240ffeb",
+      "computedHash": "132c110603c107983d6e7f0feca32230b746e878a3b4f4d663316816eaf46153",
+      "skillPath": "skills/generate-synthetic-data/SKILL.md",
+      "source": "ai-evals-course/evals-skills",
+      "sourceType": "github"
+    },
+    "write-code-eval": {
+      "commit": "80d5f7b0127c7572ed9e9339937adbfd7240ffeb",
+      "computedHash": "38ccc106a974669da57fe4fbee5ff2be973307d3fa078dc83f421e2e2c2c56b6",
+      "skillPath": "skills/write-code-eval/SKILL.md",
+      "source": "ai-evals-course/evals-skills",
+      "sourceType": "github"
+    },
+    "write-judge-prompt": {
+      "commit": "80d5f7b0127c7572ed9e9339937adbfd7240ffeb",
+      "computedHash": "83cf85000586f333fae2e68511a2571ada06ee53c337e235f23dadfb6d1405b7",
+      "skillPath": "skills/write-judge-prompt/SKILL.md",
+      "source": "ai-evals-course/evals-skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
