@@ -13,17 +13,39 @@ import (
 
 func TestSubprocessCommand(t *testing.T) {
 	for _, tt := range []struct {
-		runner string
-		args   []string
+		name string
+		cfg  Config
+		bin  string
+		args []string
 	}{
-		{"agy", []string{"-p", "my prompt", "--output-format", "stream-json", "--mode", "auto", "--model", "test"}},
-		{"claude", []string{"-p", "my prompt", "--output-format", "stream-json", "--verbose", "--model", "test"}},
-		{"codex", []string{"exec", "--json", "--ephemeral", "--skip-git-repo-check", "-C", "work dir", "-s", "read-only", "-m", "test", "my prompt"}},
+		{
+			name: "agy",
+			cfg:  Config{Runner: "agy", Model: "test", WorkDir: "work dir"},
+			bin:  "agy",
+			args: []string{"-p", "my prompt", "--output-format", "stream-json", "--mode", "auto", "--model", "test"},
+		},
+		{
+			name: "agy_skip_permissions",
+			cfg:  Config{Runner: "agy", Model: "test", WorkDir: "work dir", AgySkipPermissions: true},
+			bin:  "agy",
+			args: []string{"-p", "my prompt", "--output-format", "stream-json", "--dangerously-skip-permissions", "--model", "test"},
+		},
+		{
+			name: "claude",
+			cfg:  Config{Runner: "claude", Model: "test", WorkDir: "work dir"},
+			bin:  "claude",
+			args: []string{"-p", "my prompt", "--output-format", "stream-json", "--verbose", "--model", "test"},
+		},
+		{
+			name: "codex",
+			cfg:  Config{Runner: "codex", Model: "test", WorkDir: "work dir", CodexSandbox: "read-only"},
+			bin:  "codex",
+			args: []string{"exec", "--json", "--ephemeral", "--skip-git-repo-check", "-C", "work dir", "-s", "read-only", "-m", "test", "my prompt"},
+		},
 	} {
-		t.Run(tt.runner, func(t *testing.T) {
-			cfg := Config{Runner: tt.runner, Model: "test", WorkDir: "work dir", CodexSandbox: "read-only"}
-			bin, args, err := subprocessCommand(cfg, TestCase{Input: "my prompt"})
-			if err != nil || bin != tt.runner || !slices.Equal(args, tt.args) {
+		t.Run(tt.name, func(t *testing.T) {
+			bin, args, err := subprocessCommand(tt.cfg, TestCase{Input: "my prompt"})
+			if err != nil || bin != tt.bin || !slices.Equal(args, tt.args) {
 				t.Fatalf("unexpected invocation: %q %q, %v", bin, args, err)
 			}
 		})
