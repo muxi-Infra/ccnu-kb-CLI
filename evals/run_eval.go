@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -20,9 +21,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"ccnu-kb-cli/internal/client"
+	"ccnu-kb-cli/internal/evalrun"
 )
 
 // TestCase mirrors one JSONL record in evals/dataset.jsonl.
@@ -62,6 +65,7 @@ type CheckResult struct {
 
 // EvalResult mirrors one JSONL record written to evals/results.jsonl.
 type EvalResult struct {
+	Status             string      `json:"status"`
 	ID                 string      `json:"id"`
 	Category           string      `json:"category"`
 	Input              string      `json:"input"`
@@ -83,6 +87,10 @@ type EvalResult struct {
 
 // Config holds runtime options for run_eval.go.
 type Config struct {
+	RunsDir            string
+	RunID              string
+	Resume             bool
+	mockURL            string
 	DatasetPath        string
 	OutputPath         string
 	TracesDir          string
@@ -105,6 +113,9 @@ type Config struct {
 }
 
 func main() {
+	if code, ok := evalrun.MockCLI(); ok {
+		os.Exit(code)
+	}
 	cfg := parseFlags()
 	if err := run(cfg); err != nil {
 		fmt.Fprintf(os.Stderr, "[eval] error: %v\n", err)
@@ -115,8 +126,11 @@ func main() {
 func parseFlags() Config {
 	var cfg Config
 	flag.StringVar(&cfg.DatasetPath, "dataset", filepath.Join("evals", "dataset.jsonl"), "Path to dataset JSONL file")
-	flag.StringVar(&cfg.OutputPath, "output", filepath.Join("evals", "results.jsonl"), "Path to output results JSONL file")
-	flag.StringVar(&cfg.TracesDir, "traces-dir", filepath.Join("evals", "traces"), "Directory to write raw traces (or read from in replay mode)")
+	flag.StringVar(&cfg.RunsDir, "runs-dir", filepath.Join("evals", "runs"), "Batch archive root")
+	flag.StringVar(&cfg.RunID, "run-id", "", "Batch ID (default: timestamp and runner)")
+	flag.BoolVar(&cfg.Resume, "resume", false, "Resume --run-id, skipping completed assertions")
+	flag.StringVar(&cfg.OutputPath, "output", "", "Optional additional results JSONL export")
+	flag.StringVar(&cfg.TracesDir, "traces-dir", "", "Replay source (default: evals/traces), or additional trace export directory")
 	flag.StringVar(&cfg.Runner, "runner", "auto", "Execution backend: auto | agy | codex | claude | openai | custom | replay")
 	flag.StringVar(&cfg.RunnerCmd, "runner-cmd", "", "Shell command template for --runner custom (use {prompt} placeholder)")
 	flag.StringVar(&cfg.Model, "model", "", "Optional model override for the runner")
@@ -127,27 +141,68 @@ func parseFlags() Config {
 	flag.IntVar(&cfg.Concurrency, "concurrency", 1, "Number of test cases to execute in parallel")
 	flag.StringVar(&cfg.OnlyIDs, "only", "", "Optional comma-separated list of test case IDs to run")
 	flag.BoolVar(&cfg.MockKBServer, "mock-kb-server", false, "Start a local mock ccnu-kb-service and set CCNU_KB_BASE_URL for kbctl calls")
-	flag.BoolVar(&cfg.AgySkipPermissions, "agy-skip-permissions", true, "Pass --dangerously-skip-permissions when using --runner agy")
+	flag.BoolVar(&cfg.AgySkipPermissions, "agy-skip-permissions", false, "Pass --dangerously-skip-permissions when using --runner agy")
 	flag.StringVar(&cfg.CodexSandbox, "codex-sandbox", "read-only", "Sandbox mode for --runner codex (read-only|workspace-write|danger-full-access)")
-	flag.StringVar(&cfg.OpenAIBaseURL, "openai-base-url", envOrDefault("OPENAI_BASE_URL", "https://api.openai.com/v1"), "Base URL for --runner openai")
-	flag.StringVar(&cfg.OpenAIAPIKey, "openai-api-key", os.Getenv("OPENAI_API_KEY"), "API key for --runner openai (defaults to OPENAI_API_KEY)")
+	flag.StringVar(&cfg.OpenAIBaseURL, "openai-base-url", "", "Base URL for --runner openai (defaults to OPENAI_BASE_URL or https://api.openai.com/v1)")
+	flag.StringVar(&cfg.OpenAIAPIKey, "openai-api-key", "", "API key for --runner openai (defaults to OPENAI_API_KEY)")
 	flag.IntVar(&cfg.MaxTurns, "max-turns", 6, "Max tool-calling turns per test case in --runner openai")
 	flag.Float64Var(&cfg.FailUnder, "fail-under", 0, "Exit non-zero if overall pass rate (%) is strictly below this threshold")
 	flag.Parse()
+	if cfg.OpenAIBaseURL == "" {
+		cfg.OpenAIBaseURL = envOrDefault("OPENAI_BASE_URL", "https://api.openai.com/v1")
+	}
+	if cfg.OpenAIAPIKey == "" {
+		cfg.OpenAIAPIKey = os.Getenv("OPENAI_API_KEY")
+	}
 	return cfg
 }
 
 func run(cfg Config) error {
-	absWorkDir, err := filepath.Abs(cfg.WorkDir)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return runContext(ctx, cfg)
+}
+
+func batchManifest(cfg Config, cases []TestCase) (evalrun.Manifest, error) {
+	data, err := os.ReadFile(cfg.DatasetPath)
 	if err != nil {
-		return fmt.Errorf("resolve workdir: %w", err)
+		return evalrun.Manifest{}, err
 	}
-	cfg.WorkDir = absWorkDir
-
-	if cfg.Concurrency < 1 {
-		cfg.Concurrency = 1
+	m := evalrun.Manifest{
+		Version: 1, Runner: cfg.Runner, Model: cfg.Model,
+		Dataset: evalrun.Digest(data), SkillName: cfg.SkillName, Mock: cfg.MockKBServer,
+		Timeout: cfg.Timeout, MaxTurns: cfg.MaxTurns, Sandbox: cfg.CodexSandbox, SkipPermissions: cfg.AgySkipPermissions,
 	}
+	for _, tc := range cases {
+		m.Cases = append(m.Cases, tc.ID)
+	}
+	if cfg.Runner != "replay" {
+		path := cfg.SkillPath
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(cfg.WorkDir, path)
+		}
+		if body, err := os.ReadFile(path); err == nil {
+			m.Skill = evalrun.Digest(body)
+		} else if cfg.Runner == "openai" {
+			return m, err
+		}
+		git := exec.Command("git", "-C", cfg.WorkDir, "rev-parse", "HEAD")
+		git.Env = evalrun.Environment(cfg.WorkDir, "")
+		if commit, err := git.Output(); err == nil {
+			m.Commit = strings.TrimSpace(string(commit))
+		}
+	}
+	settings, _ := json.Marshal([]string{cfg.WorkDir, cfg.SkillPath, cfg.RunnerCmd, cfg.OpenAIBaseURL, cfg.TracesDir, os.Getenv("CCNU_KB_BASE_URL")})
+	m.Settings = evalrun.Digest(settings)
+	return m, nil
+}
 
+func runContext(ctx context.Context, cfg Config) error {
+	var err error
+	cfg.WorkDir, err = filepath.Abs(cfg.WorkDir)
+	if err != nil {
+		return err
+	}
 	cases, err := loadDataset(cfg.DatasetPath)
 	if err != nil {
 		return fmt.Errorf("load dataset %s: %w", cfg.DatasetPath, err)
@@ -159,67 +214,192 @@ func run(cfg Config) error {
 	if len(cases) == 0 {
 		return errors.New("no test cases selected")
 	}
-
-	resolvedRunner, err := resolveRunner(cfg)
+	cfg.Runner, err = resolveRunner(cfg)
 	if err != nil {
 		return err
 	}
-	cfg.Runner = resolvedRunner
-
-	extraEnv := buildBaseEnv(cfg.WorkDir)
-	if cfg.MockKBServer {
-		mockSrv := startMockKBServer()
-		defer mockSrv.Close()
-		extraEnv = setEnvVar(extraEnv, "CCNU_KB_BASE_URL", mockSrv.URL)
-		fmt.Printf("[eval] mock ccnu-kb-service listening at %s\n", mockSrv.URL)
+	if cfg.Timeout <= 0 {
+		cfg.Timeout = 120 * time.Second
 	}
-
-	if cfg.TracesDir != "" && cfg.Runner != "replay" {
-		if err := os.MkdirAll(cfg.TracesDir, 0o755); err != nil {
-			return fmt.Errorf("create traces dir: %w", err)
+	cfg.Concurrency = min(max(cfg.Concurrency, 1), len(cases))
+	if cfg.Runner == "openai" && cfg.Model == "" {
+		cfg.Model = envOrDefault("OPENAI_MODEL", "gpt-4o-mini")
+	}
+	if cfg.Runner == "replay" && cfg.TracesDir == "" {
+		cfg.TracesDir = filepath.Join("evals", "traces")
+	}
+	if cfg.RunsDir == "" {
+		cfg.RunsDir = filepath.Join(filepath.Dir(cfg.DatasetPath), "runs")
+	}
+	manifest, err := batchManifest(cfg, cases)
+	if err != nil {
+		return err
+	}
+	dir, err := evalrun.OpenBatch(cfg.RunsDir, cfg.RunID, cfg.Resume, manifest)
+	if err != nil {
+		return err
+	}
+	lock, err := evalrun.LockBatch(dir)
+	if err != nil {
+		return fmt.Errorf("cannot lock batch %s (another process may be running): %w", dir, err)
+	}
+	defer lock.Close()
+	fmt.Printf("[eval] run-id=%s runner=%s cases=%d concurrency=%d dir=%s\n", filepath.Base(dir), cfg.Runner, len(cases), cfg.Concurrency, dir)
+	path := filepath.Join(dir, "results.jsonl")
+	results := make([]EvalResult, len(cases))
+	indices := make(map[string]int, len(cases))
+	for i, tc := range cases {
+		indices[tc.ID] = i
+	}
+	if cfg.Resume {
+		seen := map[string]bool{}
+		err = evalrun.ReadJournal(path, func(r EvalResult) error {
+			i, ok := indices[r.ID]
+			if !ok || seen[r.ID] || r.Input != cases[i].Input {
+				return fmt.Errorf("unexpected or duplicate case %q", r.ID)
+			}
+			seen[r.ID] = true
+			switch r.Status {
+			case "passed", "failed":
+				if r.Passed != (r.Status == "passed") {
+					return fmt.Errorf("inconsistent status for %s", r.ID)
+				}
+				if _, err := os.Stat(filepath.Join(dir, "traces", r.ID+".json")); err != nil {
+					return fmt.Errorf("missing archived trace: %w", err)
+				}
+				results[i] = r
+			case "error", "timeout": // Retry infrastructure failures.
+			default:
+				return fmt.Errorf("invalid status for %s", r.ID)
+			}
+			return nil
+		})
+		if err != nil {
+			return err
 		}
 	}
-
-	fmt.Printf("[eval] runner=%s cases=%d concurrency=%d dataset=%s\n",
-		cfg.Runner, len(cases), cfg.Concurrency, cfg.DatasetPath)
-
-	results := make([]EvalResult, len(cases))
-	sem := make(chan struct{}, cfg.Concurrency)
-	var wg sync.WaitGroup
-	var printMu sync.Mutex
-
-	for i, tc := range cases {
-		wg.Add(1)
-		go func(idx int, c TestCase) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-
-			start := time.Now()
-			trace := executeCase(cfg, c, extraEnv)
-			if cfg.TracesDir != "" && cfg.Runner != "replay" {
-				_ = saveTraceFile(cfg.TracesDir, c.ID, trace)
+	if err := writeResults(path, results); err != nil {
+		return err
+	}
+	pending := make(chan int, len(cases))
+	for i, r := range results {
+		if r.ID == "" {
+			pending <- i
+		}
+	}
+	close(pending)
+	fmt.Printf("[eval] completed=%d pending=%d\n", len(cases)-len(pending), len(pending))
+	if len(pending) > 0 {
+		if cfg.Resume {
+			if err := os.Remove(filepath.Join(dir, "summary.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
 			}
-			res := EvaluateCase(c, trace, cfg.SkillName)
-			res.DurationMs = time.Since(start).Milliseconds()
-			results[idx] = res
-
-			printMu.Lock()
-			printCaseLine(res)
-			printMu.Unlock()
-		}(i, tc)
+		}
+		if cfg.MockKBServer && cfg.Runner != "replay" {
+			srv := startMockKBServer()
+			defer srv.Close()
+			cfg.mockURL = srv.URL
+		}
+		if err := runPending(ctx, cfg, dir, path, cases, pending, results); err != nil {
+			return err
+		}
 	}
-	wg.Wait()
-
-	if err := writeResults(cfg.OutputPath, results); err != nil {
-		return fmt.Errorf("write results %s: %w", cfg.OutputPath, err)
+	if err := writeResults(path, results); err != nil {
+		return err
 	}
-
-	passRate := printSummary(results, cfg.OutputPath)
-	if cfg.FailUnder > 0 && passRate < cfg.FailUnder {
+	if cfg.OutputPath != "" && cfg.OutputPath != path {
+		if err := writeResults(cfg.OutputPath, results); err != nil {
+			return err
+		}
+	}
+	counts := map[string]int{"passed": 0, "failed": 0, "error": 0, "timeout": 0}
+	for _, r := range results {
+		counts[r.Status]++
+	}
+	passRate := printSummary(results, path, counts)
+	if err := evalrun.WriteJSON(filepath.Join(dir, "summary.json"), map[string]any{"total": len(results), "counts": counts, "pass_rate": passRate}); err != nil {
+		return err
+	}
+	if counts["error"]+counts["timeout"] > 0 {
+		return fmt.Errorf("%d execution errors, %d timeouts", counts["error"], counts["timeout"])
+	}
+	if passRate < cfg.FailUnder {
 		return fmt.Errorf("pass rate %.1f%% is below --fail-under %.1f%%", passRate, cfg.FailUnder)
 	}
 	return nil
+}
+
+// Workers execute independently. Only the collector commits trace/result pairs.
+func runPending(parent context.Context, cfg Config, dir, path string, cases []TestCase, pending <-chan int, results []EvalResult) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		return err
+	}
+	enc := json.NewEncoder(f)
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	type completed struct {
+		idx     int
+		trace   Trace
+		elapsed int64
+	}
+	done := make(chan completed)
+	var wg sync.WaitGroup
+	for range cfg.Concurrency {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range pending {
+				if ctx.Err() != nil {
+					return
+				}
+				start := time.Now()
+				trace := executeCase(ctx, cfg, cases[i])
+				if ctx.Err() != nil {
+					return
+				}
+				select {
+				case done <- completed{i, trace, time.Since(start).Milliseconds()}:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+	}
+	go func() { wg.Wait(); close(done) }()
+	for item := range done {
+		if err != nil {
+			continue
+		}
+		tc := cases[item.idx]
+		tr := item.trace
+		if err = saveTraceFile(filepath.Join(dir, "traces"), tc.ID, tr); err == nil && cfg.Runner != "replay" && cfg.TracesDir != "" {
+			err = saveTraceFile(cfg.TracesDir, tc.ID, tr)
+		}
+		r := EvaluateCase(tc, tr, cfg.SkillName)
+		r.DurationMs = item.elapsed
+		if err == nil {
+			err = enc.Encode(r)
+		}
+		if err == nil {
+			err = f.Sync()
+		}
+		if err != nil {
+			cancel()
+			err = fmt.Errorf("commit case %s: %w", tc.ID, err)
+			continue
+		}
+		results[item.idx] = r
+		printCaseLine(r)
+	}
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return parent.Err()
 }
 
 func loadDataset(path string) ([]TestCase, error) {
@@ -230,6 +410,7 @@ func loadDataset(path string) ([]TestCase, error) {
 	defer f.Close()
 
 	var cases []TestCase
+	seen := map[string]bool{}
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	lineNo := 0
@@ -243,8 +424,15 @@ func loadDataset(path string) ([]TestCase, error) {
 		if err := json.Unmarshal([]byte(line), &tc); err != nil {
 			return nil, fmt.Errorf("line %d: %w", lineNo, err)
 		}
-		if tc.ID == "" {
-			return nil, fmt.Errorf("line %d: missing id", lineNo)
+		id := strings.ToLower(tc.ID)
+		if !evalrun.ValidID(tc.ID) || seen[id] {
+			return nil, fmt.Errorf("line %d: invalid or duplicate id %q", lineNo, tc.ID)
+		}
+		seen[id] = true
+		if tc.ExpectedCLIPattern != nil {
+			if _, err := regexp.Compile(*tc.ExpectedCLIPattern); err != nil {
+				return nil, fmt.Errorf("line %d: %w", lineNo, err)
+			}
 		}
 		cases = append(cases, tc)
 	}
@@ -269,7 +457,11 @@ func filterCases(cases []TestCase, onlyCSV string) ([]TestCase, error) {
 	for _, tc := range cases {
 		if wanted[tc.ID] {
 			out = append(out, tc)
+			delete(wanted, tc.ID)
 		}
+	}
+	if len(wanted) > 0 {
+		return nil, fmt.Errorf("unknown case IDs in --only: %v", wanted)
 	}
 	if len(out) == 0 {
 		return nil, fmt.Errorf("no test cases matched --only=%q", onlyCSV)
@@ -278,33 +470,23 @@ func filterCases(cases []TestCase, onlyCSV string) ([]TestCase, error) {
 }
 
 func writeResults(path string, results []EvalResult) error {
-	if dir := filepath.Dir(path); dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return err
+	return evalrun.Atomic(path, func(w io.Writer) error {
+		enc := json.NewEncoder(w)
+		enc.SetEscapeHTML(false)
+		for _, r := range results {
+			if r.ID == "" {
+				continue
+			}
+			if err := enc.Encode(r); err != nil {
+				return err
+			}
 		}
-	}
-	f, err := os.Create(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-
-	enc := json.NewEncoder(f)
-	enc.SetEscapeHTML(false)
-	for _, r := range results {
-		if err := enc.Encode(r); err != nil {
-			return err
-		}
-	}
-	return nil
+		return nil
+	})
 }
 
 func saveTraceFile(dir, id string, trace Trace) error {
-	data, err := json.MarshalIndent(trace, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(dir, id+".json"), data, 0o644)
+	return evalrun.WriteJSON(filepath.Join(dir, id+".json"), trace)
 }
 
 func resolveRunner(cfg Config) (string, error) {
@@ -333,10 +515,59 @@ func resolveRunner(cfg Config) (string, error) {
 	}
 }
 
-func executeCase(cfg Config, tc TestCase, extraEnv []string) Trace {
-	ctx, cancel := context.WithTimeout(context.Background(), cfg.Timeout)
-	defer cancel()
+func executionError(runner string, err error) Trace {
+	return Trace{Runner: runner, RunnerExitCode: -1, RunnerError: err.Error()}
+}
 
+var secretPattern = regexp.MustCompile(`(?i)(bearer\s+|(?:api[_-]?key|password|access[_-]?token|authorization)["']?\s*[:=]\s*["']?(?:bearer\s+)?)([^\s"',}]+)`)
+
+func redactTrace(t *Trace, key string) {
+	clean := func(s string) string {
+		if key != "" {
+			s = strings.ReplaceAll(s, key, "[REDACTED]")
+		}
+		return secretPattern.ReplaceAllString(s, "${1}[REDACTED]")
+	}
+	t.RawTrace = clean(t.RawTrace)
+	t.RunnerError = clean(t.RunnerError)
+	t.FinalOutput = clean(t.FinalOutput)
+	for i, s := range t.SkillEvidence {
+		t.SkillEvidence[i] = clean(s)
+	}
+	for i := range t.CLICalls {
+		c := &t.CLICalls[i]
+		c.Command = clean(c.Command)
+		c.Stdout = clean(c.Stdout)
+		c.Stderr = clean(c.Stderr)
+	}
+}
+
+func executeCase(parent context.Context, cfg Config, tc TestCase) (tr Trace) {
+	ctx, cancel := context.WithTimeout(parent, cfg.Timeout)
+	defer cancel()
+	defer func() {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			tr.RunnerExitCode = -1
+			tr.RunnerError = "timeout after " + cfg.Timeout.String()
+		}
+		redactTrace(&tr, cfg.OpenAIAPIKey)
+	}()
+	if cfg.Runner == "replay" {
+		return runReplay(cfg, tc)
+	}
+	if cfg.Runner == "openai" {
+		return runOpenAI(ctx, cfg, tc)
+	}
+	dir, err := os.MkdirTemp("", "kb-eval-*")
+	if err != nil {
+		return executionError(cfg.Runner, err)
+	}
+	defer os.RemoveAll(dir)
+	if err := evalrun.Populate(cfg.WorkDir, dir, cfg.SkillPath, cfg.mockURL); err != nil {
+		return executionError(cfg.Runner, err)
+	}
+	cfg.WorkDir = dir
+	extraEnv := evalrun.Environment(dir, cfg.mockURL)
 	switch cfg.Runner {
 	case "agy":
 		return runAgy(ctx, cfg, tc, extraEnv)
@@ -344,18 +575,10 @@ func executeCase(cfg Config, tc TestCase, extraEnv []string) Trace {
 		return runCodex(ctx, cfg, tc, extraEnv)
 	case "claude":
 		return runClaude(ctx, cfg, tc, extraEnv)
-	case "openai":
-		return runOpenAI(ctx, cfg, tc, extraEnv)
 	case "custom":
 		return runCustom(ctx, cfg, tc, extraEnv)
-	case "replay":
-		return runReplay(cfg, tc)
 	default:
-		return Trace{
-			Runner:         cfg.Runner,
-			RunnerExitCode: -1,
-			RunnerError:    fmt.Sprintf("unsupported runner: %s", cfg.Runner),
-		}
+		return executionError(cfg.Runner, fmt.Errorf("unsupported runner %s", cfg.Runner))
 	}
 }
 
@@ -409,6 +632,7 @@ func runCustom(ctx context.Context, cfg Config, tc TestCase, extraEnv []string) 
 
 func runSubprocessTrace(ctx context.Context, runnerName, bin string, args []string, workDir string, env []string, skillName, skillPath string) Trace {
 	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.WaitDelay = 2 * time.Second
 	cmd.Dir = workDir
 	cmd.Env = env
 
@@ -427,6 +651,7 @@ func runSubprocessTrace(ctx context.Context, runnerName, bin string, args []stri
 			var exitErr *exec.ExitError
 			if errors.As(err, &exitErr) {
 				exitCode = exitErr.ExitCode()
+				runnerErr = err.Error()
 			} else {
 				exitCode = -1
 				runnerErr = err.Error()
@@ -434,43 +659,49 @@ func runSubprocessTrace(ctx context.Context, runnerName, bin string, args []stri
 		}
 	}
 
-	raw := stdout.String()
-	if stderr.Len() > 0 {
-		if raw != "" && !strings.HasSuffix(raw, "\n") {
-			raw += "\n"
-		}
-		raw += stderr.String()
-	}
-
 	trace := ParseTrace(runnerName, stdout.String(), stderr.String(), skillName, skillPath)
 	trace.RunnerExitCode = exitCode
-	trace.RunnerError = runnerErr
-	if trace.RawTrace == "" {
-		trace.RawTrace = raw
+	if runnerErr != "" {
+		trace.RunnerError = runnerErr
 	}
 	return trace
 }
 
 func runReplay(cfg Config, tc TestCase) Trace {
-	jsonPath := filepath.Join(cfg.TracesDir, tc.ID+".json")
-	if data, err := os.ReadFile(jsonPath); err == nil {
-		var saved Trace
-		if err := json.Unmarshal(data, &saved); err == nil && (saved.Runner != "" || saved.RawTrace != "" || len(saved.CLICalls) > 0) {
-			return saved
+	for _, ext := range []string{".json", ".jsonl", ".log", ".txt"} {
+		path := filepath.Join(cfg.TracesDir, tc.ID+ext)
+		data, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return executionError("replay", err)
+		}
+		if ext == ".json" {
+			var saved Trace
+			if err := json.Unmarshal(data, &saved); err != nil {
+				return executionError("replay", fmt.Errorf("invalid trace %s: %w", path, err))
+			}
+			if saved.Runner != "" || saved.RawTrace != "" || len(saved.CLICalls) > 0 {
+				return saved
+			}
+			var event map[string]any
+			if json.Unmarshal(data, &event) != nil || getString(event, "type") == "" {
+				return executionError("replay", fmt.Errorf("unrecognized trace %s", path))
+			}
+			data, _ = json.Marshal(event)
+		}
+		if ext == ".jsonl" {
+			for _, line := range bytes.Split(data, []byte("\n")) {
+				line = bytes.TrimSpace(line)
+				if len(line) > 0 && (line[0] != '{' || !json.Valid(line)) {
+					return executionError("replay", fmt.Errorf("invalid JSONL trace %s", path))
+				}
+			}
 		}
 		return ParseTrace("replay", string(data), "", cfg.SkillName, cfg.SkillPath)
 	}
-	for _, ext := range []string{".jsonl", ".log", ".txt"} {
-		p := filepath.Join(cfg.TracesDir, tc.ID+ext)
-		if data, err := os.ReadFile(p); err == nil {
-			return ParseTrace("replay", string(data), "", cfg.SkillName, cfg.SkillPath)
-		}
-	}
-	return Trace{
-		Runner:         "replay",
-		RunnerExitCode: -1,
-		RunnerError:    fmt.Sprintf("trace file not found for %s in %s", tc.ID, cfg.TracesDir),
-	}
+	return executionError("replay", fmt.Errorf("trace file not found for %s in %s", tc.ID, cfg.TracesDir))
 }
 
 // --- OpenAI-compatible API headless runner ---
@@ -509,7 +740,7 @@ type chatCompletionResp struct {
 	} `json:"error,omitempty"`
 }
 
-func runOpenAI(ctx context.Context, cfg Config, tc TestCase, extraEnv []string) Trace {
+func runOpenAI(ctx context.Context, cfg Config, tc TestCase) Trace {
 	trace := Trace{
 		Runner:   "openai",
 		CLICalls: []CLICall{},
@@ -540,7 +771,7 @@ func runOpenAI(ctx context.Context, cfg Config, tc TestCase, extraEnv []string) 
 	systemPrompt := fmt.Sprintf(`You are an AI assistant working in the repository %s.
 You have access to two tools:
 1. load_skill: Load a skill's instructions when the user's request falls within that skill's scope.
-2. run_command: Execute a shell command in the workspace.
+2. run_command: Run one kbctl command directly. Pass stdin separately. Shell scripts and pipelines are disabled.
 
 Available skills:
 - %s: %s
@@ -573,14 +804,15 @@ Rules:
 			"type": "function",
 			"function": map[string]any{
 				"name":        "run_command",
-				"description": "Execute a shell command in the workspace and return exit_code, stdout, and stderr.",
+				"description": "Run one kbctl command, without a shell, and return exit_code, stdout, and stderr.",
 				"parameters": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
 						"command": map[string]any{
 							"type":        "string",
-							"description": "Shell command to execute.",
+							"description": "One kbctl command with quoted arguments.",
 						},
+						"stdin": map[string]any{"type": "string", "description": "Optional input for --stdin"},
 					},
 					"required": []string{"command"},
 				},
@@ -597,6 +829,7 @@ Rules:
 	httpClient := &http.Client{Timeout: cfg.Timeout}
 	endpoint := strings.TrimRight(cfg.OpenAIBaseURL, "/") + "/chat/completions"
 
+	finished := false
 	for turn := 0; turn < maxTurns; turn++ {
 		reqBody, err := json.Marshal(chatCompletionReq{
 			Model:       model,
@@ -633,10 +866,14 @@ Rules:
 			break
 		}
 
+		var response any = json.RawMessage(respBytes)
+		if !json.Valid(respBytes) {
+			response = string(respBytes)
+		}
 		rawEvents = append(rawEvents, map[string]any{
 			"turn":        turn + 1,
 			"http_status": resp.StatusCode,
-			"response":    json.RawMessage(respBytes),
+			"response":    response,
 		})
 
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -667,6 +904,7 @@ Rules:
 
 		if len(msg.ToolCalls) == 0 {
 			trace.FinalOutput = anyToString(msg.Content)
+			finished = strings.TrimSpace(trace.FinalOutput) != "" && parsed.Choices[0].FinishReason != "length"
 			break
 		}
 
@@ -676,7 +914,9 @@ Rules:
 				var args struct {
 					Name string `json:"name"`
 				}
-				_ = json.Unmarshal([]byte(call.Function.Arguments), &args)
+				if err := json.Unmarshal([]byte(call.Function.Arguments), &args); err != nil || strings.TrimSpace(args.Name) == "" {
+					return executionError("openai", errors.New("invalid load_skill arguments"))
+				}
 				var toolOut string
 				if strings.EqualFold(strings.TrimSpace(args.Name), cfg.SkillName) {
 					trace.SkillLoaded = true
@@ -698,14 +938,13 @@ Rules:
 			case "run_command":
 				var args struct {
 					Command string `json:"command"`
+					Stdin   string `json:"stdin"`
 				}
-				_ = json.Unmarshal([]byte(call.Function.Arguments), &args)
-				cliCall := execLocalCommand(ctx, args.Command, cfg.WorkDir, extraEnv)
+				if err := json.Unmarshal([]byte(call.Function.Arguments), &args); err != nil || strings.TrimSpace(args.Command) == "" {
+					return executionError("openai", errors.New("invalid run_command arguments"))
+				}
+				cliCall := execLocalCommand(ctx, args.Command, args.Stdin, cfg.mockURL)
 				trace.CLICalls = append(trace.CLICalls, cliCall)
-				if commandReadsSkill(args.Command, cfg.SkillName, cfg.SkillPath) {
-					trace.SkillLoaded = true
-					trace.SkillEvidence = appendUnique(trace.SkillEvidence, "shell_read_skill:"+args.Command)
-				}
 				resultJSON, _ := json.Marshal(cliCall)
 				rawEvents = append(rawEvents, map[string]any{
 					"tool":   "run_command",
@@ -727,46 +966,25 @@ Rules:
 		}
 	}
 
+	if !finished && trace.RunnerError == "" {
+		trace.RunnerError = "incomplete OpenAI response or max turns reached"
+		trace.RunnerExitCode = -1
+	}
 	rawBytes, _ := json.Marshal(rawEvents)
 	trace.RawTrace = string(rawBytes)
 	return trace
 }
 
-func execLocalCommand(ctx context.Context, command, workDir string, env []string) CLICall {
-	var bin string
-	var args []string
-	if runtime.GOOS == "windows" {
-		bin = "pwsh"
-		if _, err := exec.LookPath("pwsh"); err != nil {
-			bin = "powershell"
-		}
-		args = []string{"-NoProfile", "-Command", command}
-	} else {
-		bin = "sh"
-		args = []string{"-c", command}
-	}
-	cmd := exec.CommandContext(ctx, bin, args...)
-	cmd.Dir = workDir
-	cmd.Env = env
+func execLocalCommand(ctx context.Context, command, stdin, mock string) CLICall {
 	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	err := cmd.Run()
-	code := 0
+	args, err := evalrun.Args(command)
+	code := 1
 	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			code = exitErr.ExitCode()
-		} else {
-			code = -1
-		}
+		stderr.WriteString(err.Error())
+	} else {
+		code = evalrun.RunKB(ctx, args, strings.NewReader(stdin), &stdout, &stderr, mock)
 	}
-	return CLICall{
-		Command:  command,
-		ExitCode: &code,
-		Stdout:   stdout.String(),
-		Stderr:   stderr.String(),
-	}
+	return CLICall{Command: command, ExitCode: &code, Stdout: stdout.String(), Stderr: stderr.String()}
 }
 
 // --- Trace parsing across headless runners (agy / codex / claude / custom) ---
@@ -789,7 +1007,7 @@ func ParseTrace(runner, stdout, stderr, skillName, skillPath string) Trace {
 	}
 
 	// Track tool calls by ID so subsequent tool_result events attach exit codes.
-	callIndexByID := make(map[string]int)
+	callIndexByID := make(map[string]toolRef)
 	var finalTexts []string
 	parsedAnyJSON := false
 
@@ -800,13 +1018,28 @@ func ParseTrace(runner, stdout, stderr, skillName, skillPath string) Trace {
 		}
 		var evt map[string]any
 		if err := json.Unmarshal([]byte(trimmed), &evt); err != nil {
+			trace.RunnerError = "invalid JSON event"
 			continue
 		}
 		parsedAnyJSON = true
 		processJSONEvent(evt, &trace, callIndexByID, &finalTexts, skillName, skillPath)
 	}
 
-	if !parsedAnyJSON && strings.TrimSpace(stdout) != "" {
+	for _, ref := range callIndexByID {
+		if ref.evidence != "" {
+			trace.SkillLoaded = true
+			trace.SkillEvidence = appendUnique(trace.SkillEvidence, ref.evidence)
+		}
+	}
+	for _, call := range trace.CLICalls {
+		if call.ExitCode != nil && *call.ExitCode == 0 && commandReadsSkill(call.Command, skillName, skillPath) {
+			trace.SkillLoaded = true
+			trace.SkillEvidence = appendUnique(trace.SkillEvidence, "command_read_skill:"+call.Command)
+		}
+	}
+	if !parsedAnyJSON && (runner == "codex" || runner == "agy" || runner == "claude") {
+		trace.RunnerError = "missing structured runner output"
+	} else if !parsedAnyJSON && strings.TrimSpace(stdout) != "" {
 		// Fallback for unstructured custom text logs.
 		parsePlainTextFallback(stdout, &trace, skillName, skillPath)
 	}
@@ -820,11 +1053,19 @@ func ParseTrace(runner, stdout, stderr, skillName, skillPath string) Trace {
 	return trace
 }
 
-func processJSONEvent(evt map[string]any, trace *Trace, callIndexByID map[string]int, finalTexts *[]string, skillName, skillPath string) {
+type toolRef struct {
+	index    int
+	evidence string
+}
+
+func processJSONEvent(evt map[string]any, trace *Trace, callIndexByID map[string]toolRef, finalTexts *[]string, skillName, skillPath string) {
 	evtType := strings.ToLower(getString(evt, "type"))
 
 	// 1. Direct skill activation events (some CLIs emit explicit skill events).
-	if strings.Contains(evtType, "skill") {
+	if evtType == "turn.failed" || evtType == "error" || (evtType == "result" && evt["is_error"] == true) {
+		trace.RunnerError = "runner reported " + evtType
+	}
+	if (evtType == "skill_loaded" || evtType == "skill_activated" || evtType == "skill.loaded" || evtType == "skill") && evt["is_error"] != true {
 		if matchesSkillRef(evt, skillName, skillPath) {
 			trace.SkillLoaded = true
 			trace.SkillEvidence = appendUnique(trace.SkillEvidence, "event:"+evtType)
@@ -847,10 +1088,6 @@ func processJSONEvent(evt map[string]any, trace *Trace, callIndexByID map[string
 						call.ExitCode = &code
 					}
 					trace.CLICalls = append(trace.CLICalls, call)
-					if commandReadsSkill(cmdStr, skillName, skillPath) {
-						trace.SkillLoaded = true
-						trace.SkillEvidence = appendUnique(trace.SkillEvidence, "command_read_skill:"+cmdStr)
-					}
 				}
 			}
 		case "agent_message":
@@ -890,7 +1127,7 @@ func processJSONEvent(evt map[string]any, trace *Trace, callIndexByID map[string
 	}
 }
 
-func inspectMessageObject(msg map[string]any, trace *Trace, callIndexByID map[string]int, finalTexts *[]string, skillName, skillPath string) {
+func inspectMessageObject(msg map[string]any, trace *Trace, callIndexByID map[string]toolRef, finalTexts *[]string, skillName, skillPath string) {
 	role := strings.ToLower(getString(msg, "role"))
 	switch content := msg["content"].(type) {
 	case string:
@@ -922,7 +1159,7 @@ func inspectMessageObject(msg map[string]any, trace *Trace, callIndexByID map[st
 	}
 }
 
-func inspectToolUse(obj map[string]any, trace *Trace, callIndexByID map[string]int, skillName, skillPath string) {
+func inspectToolUse(obj map[string]any, trace *Trace, callIndexByID map[string]toolRef, skillName, skillPath string) {
 	name := strings.ToLower(firstNonEmpty(
 		getString(obj, "name"),
 		getString(obj, "tool"),
@@ -935,12 +1172,25 @@ func inspectToolUse(obj map[string]any, trace *Trace, callIndexByID map[string]i
 	)
 
 	inputMap := extractInputMap(obj)
+	recordSkill := func(evidence string) {
+		if obj["is_error"] == true {
+			return
+		}
+		if code, ok := getInt(obj, "exit_code"); ok && code != 0 {
+			return
+		}
+		if callID != "" {
+			callIndexByID[callID] = toolRef{index: -1, evidence: evidence}
+			return
+		}
+		trace.SkillLoaded = true
+		trace.SkillEvidence = appendUnique(trace.SkillEvidence, evidence)
+	}
 
 	// Skill loader tools (Claude `Skill`, custom `load_skill`, `use_skill`, etc.)
 	if isSkillToolName(name) {
 		if matchesSkillRef(inputMap, skillName, skillPath) || matchesSkillRef(obj, skillName, skillPath) {
-			trace.SkillLoaded = true
-			trace.SkillEvidence = appendUnique(trace.SkillEvidence, "tool:"+name)
+			recordSkill("tool:" + name)
 		}
 		return
 	}
@@ -955,8 +1205,7 @@ func inspectToolUse(obj map[string]any, trace *Trace, callIndexByID map[string]i
 			getString(inputMap, "target_file"),
 		)
 		if pathMatchesSkill(path, skillName, skillPath) {
-			trace.SkillLoaded = true
-			trace.SkillEvidence = appendUnique(trace.SkillEvidence, "read_file:"+path)
+			recordSkill("read_file:" + path)
 		}
 		return
 	}
@@ -976,73 +1225,63 @@ func inspectToolUse(obj map[string]any, trace *Trace, callIndexByID map[string]i
 			}
 			trace.CLICalls = append(trace.CLICalls, call)
 			if callID != "" {
-				callIndexByID[callID] = len(trace.CLICalls) - 1
-			}
-			if commandReadsSkill(cmdStr, skillName, skillPath) {
-				trace.SkillLoaded = true
-				trace.SkillEvidence = appendUnique(trace.SkillEvidence, "shell_read_skill:"+cmdStr)
+				callIndexByID[callID] = toolRef{index: len(trace.CLICalls) - 1}
 			}
 		}
 	}
 }
 
-func inspectToolResult(obj map[string]any, trace *Trace, callIndexByID map[string]int) {
+func inspectToolResult(obj map[string]any, trace *Trace, callIndexByID map[string]toolRef) {
 	callID := firstNonEmpty(
 		getString(obj, "tool_use_id"),
 		getString(obj, "call_id"),
 		getString(obj, "id"),
 	)
-	idx, ok := callIndexByID[callID]
-	if !ok || idx < 0 || idx >= len(trace.CLICalls) {
+	ref, ok := callIndexByID[callID]
+	if !ok {
 		return
 	}
-
-	contentStr := extractToolResultContent(obj)
-	if contentStr != "" && trace.CLICalls[idx].Stdout == "" {
-		trace.CLICalls[idx].Stdout = contentStr
+	content := extractToolResultContent(obj)
+	code, known := getInt(obj, "exit_code")
+	if res, ok := obj["result"].(map[string]any); ok && !known {
+		code, known = getInt(res, "exit_code")
 	}
-
-	// 1. Direct numeric exit_code field in result object or nested result map.
-	if code, found := getInt(obj, "exit_code"); found {
-		trace.CLICalls[idx].ExitCode = &code
-		return
+	if !known {
+		code, known = parseExitCodeFromText(content)
 	}
-	if resMap, ok := obj["result"].(map[string]any); ok {
-		if code, found := getInt(resMap, "exit_code"); found {
-			trace.CLICalls[idx].ExitCode = &code
-			return
-		}
-	}
-
-	// 2. Parse "Command exited with code N" or "exit code: N" from textual tool_result.
-	if code, found := parseExitCodeFromText(contentStr); found {
-		trace.CLICalls[idx].ExitCode = &code
-		return
-	}
-
-	// 3. Fallback to boolean is_error flag (Claude stream-json sets is_error=false on exit 0).
 	if isErr, ok := obj["is_error"].(bool); ok {
-		code := 0
-		if isErr {
+		if isErr && code == 0 {
 			code = 1
 		}
-		trace.CLICalls[idx].ExitCode = &code
+		known = true
+	}
+	if ref.evidence != "" {
+		if known && code != 0 {
+			delete(callIndexByID, callID)
+		}
+		return
+	}
+	target := &trace.CLICalls[ref.index]
+	if target.Stdout == "" {
+		target.Stdout = content
+	}
+	if known {
+		target.ExitCode = &code
 	}
 }
 
 func parsePlainTextFallback(text string, trace *Trace, skillName, skillPath string) {
-	skillPathRx := regexp.MustCompile(`(?i)(?:read|load|open|cat|get-content|skill)[^\n]*` + regexp.QuoteMeta(skillName) + `[/\\]SKILL\.md`)
-	if m := skillPathRx.FindString(text); m != "" {
-		trace.SkillLoaded = true
-		trace.SkillEvidence = appendUnique(trace.SkillEvidence, "text:"+strings.TrimSpace(m))
-	}
-	// Match explicit lines like: `$ kbctl ...` or `COMMAND: kbctl ... (exit_code=0)`
-	cmdLineRx := regexp.MustCompile(`(?m)^(?:\$\s*|COMMAND:\s*)(kbctl\b[^\r\n]+)$`)
+	// Only explicit command records count. A prose mention is not an execution.
+	cmdLineRx := regexp.MustCompile(`(?m)^(?:\$\s*|COMMAND:\s*)([^\r\n]+)`)
 	for _, match := range cmdLineRx.FindAllStringSubmatch(text, -1) {
 		cmdStr := strings.TrimSpace(match[1])
 		call := CLICall{Command: cmdStr}
 		if code, ok := parseExitCodeFromText(cmdStr); ok {
 			call.ExitCode = &code
+			if code == 0 && commandReadsSkill(cmdStr, skillName, skillPath) {
+				trace.SkillLoaded = true
+				trace.SkillEvidence = appendUnique(trace.SkillEvidence, "text:"+cmdStr)
+			}
 		}
 		trace.CLICalls = append(trace.CLICalls, call)
 	}
@@ -1075,7 +1314,17 @@ func EvaluateCase(tc TestCase, trace Trace, skillName string) EvalResult {
 	}
 
 	// Rule 0: Runner infrastructure failure check.
+	if trace.RunnerExitCode != 0 && trace.RunnerError == "" {
+		trace.RunnerError = fmt.Sprintf("runner exited with code %d", trace.RunnerExitCode)
+	}
+	if trace.RunnerError == "" && !trace.SkillLoaded && len(trace.CLICalls) == 0 && strings.TrimSpace(trace.FinalOutput) == "" {
+		trace.RunnerError = "empty or unrecognized trace"
+	}
 	if trace.RunnerError != "" {
+		res.Status = "error"
+		if strings.Contains(strings.ToLower(trace.RunnerError), "timeout") || strings.Contains(trace.RunnerError, "deadline exceeded") {
+			res.Status = "timeout"
+		}
 		reason := fmt.Sprintf("runner_error: %s", trace.RunnerError)
 		res.TriggerCheck = CheckResult{Passed: false, Reason: reason}
 		res.CLICheck = CheckResult{Passed: false, Reason: reason}
@@ -1097,6 +1346,10 @@ func EvaluateCase(tc TestCase, trace Trace, skillName string) EvalResult {
 	}
 
 	res.Passed = res.TriggerCheck.Passed && res.CLICheck.Passed
+	res.Status = "failed"
+	if res.Passed {
+		res.Status = "passed"
+	}
 	return res
 }
 
@@ -1152,6 +1405,9 @@ func evaluateCLI(tc TestCase, trace Trace) CheckResult {
 				Reason: fmt.Sprintf("unexpected_cli_call: expected clarification without running kbctl, but executed: %v", kbctlCmds),
 			}
 		}
+		if strings.TrimSpace(trace.FinalOutput) == "" {
+			return CheckResult{Reason: "missing_clarification: expected a nonempty reply"}
+		}
 		return CheckResult{Passed: true, Reason: "no kbctl command executed (clarification case)"}
 	}
 
@@ -1176,9 +1432,12 @@ func evaluateCLI(tc TestCase, trace Trace) CheckResult {
 	var executed []string
 	for _, call := range trace.CLICalls {
 		executed = append(executed, call.Command)
-		unwrapped := normalizeShellCommand(call.Command)
-		if rx.MatchString(call.Command) || (unwrapped != call.Command && rx.MatchString(unwrapped)) {
-			matchedCalls = append(matchedCalls, call)
+		parts := evalrun.Commands(call.Command)
+		if len(parts) > 0 {
+			last := parts[len(parts)-1]
+			if evalrun.IsKB(last) && rx.MatchString(last) {
+				matchedCalls = append(matchedCalls, call)
+			}
 		}
 	}
 
@@ -1213,39 +1472,20 @@ func evaluateCLI(tc TestCase, trace Trace) CheckResult {
 // --- Command & skill detection helpers ---
 
 var (
-	kbctlInvocationRx = regexp.MustCompile(`(?i)(?:^|[|;&\s"'` + "`" + `])(?:\.[\\/])?kbctl(?:\.exe)?(?:\s|$)`)
-	shellWrapperRx    = regexp.MustCompile(`(?i)^(?:(?:[a-z]:)?[^\s"']*[/\\])?(?:powershell(?:\.exe)?|pwsh(?:\.exe)?|cmd(?:\.exe)?|bash|sh|zsh)\s+(?:-[a-z]+\s+)*(?:-(?:c|lc|command)|/c)\s+(.+)$`)
-	exitCodePatterns  = []*regexp.Regexp{
+	exitCodePatterns = []*regexp.Regexp{
 		regexp.MustCompile(`(?i)command exited with code\s+(-?\d+)`),
 		regexp.MustCompile(`(?i)exit[_\s-]*code\s*[:=]\s*(-?\d+)`),
 		regexp.MustCompile(`(?i)exit status\s+(-?\d+)`),
 	}
 )
 
-func normalizeShellCommand(cmd string) string {
-	s := strings.TrimSpace(cmd)
-	for i := 0; i < 2; i++ {
-		m := shellWrapperRx.FindStringSubmatch(s)
-		if len(m) != 2 {
-			break
-		}
-		inner := strings.TrimSpace(m[1])
-		if len(inner) >= 2 {
-			if (inner[0] == '"' && inner[len(inner)-1] == '"') || (inner[0] == '\'' && inner[len(inner)-1] == '\'') {
-				inner = strings.TrimSpace(inner[1 : len(inner)-1])
-			}
-		}
-		s = inner
-	}
-	return s
-}
-
 func isKbctlCommand(cmd string) bool {
-	if kbctlInvocationRx.MatchString(cmd) {
-		return true
+	for _, part := range evalrun.Commands(cmd) {
+		if evalrun.IsKB(part) {
+			return true
+		}
 	}
-	unwrapped := normalizeShellCommand(cmd)
-	return unwrapped != cmd && kbctlInvocationRx.MatchString(unwrapped)
+	return false
 }
 
 func isSkillToolName(name string) bool {
@@ -1253,7 +1493,7 @@ func isSkillToolName(name string) bool {
 	case "skill", "load_skill", "use_skill", "activate_skill", "get_skill":
 		return true
 	default:
-		return strings.Contains(name, "skill")
+		return false
 	}
 }
 
@@ -1279,21 +1519,25 @@ func pathMatchesSkill(path, skillName, skillPath string) bool {
 	if strings.TrimSpace(path) == "" {
 		return false
 	}
-	norm := strings.ToLower(strings.ReplaceAll(path, "\\", "/"))
+	norm := strings.ReplaceAll(strings.ToLower(strings.ReplaceAll(path, "\\", "/")), "//", "/")
 	normTarget := strings.ToLower(strings.ReplaceAll(skillPath, "\\", "/"))
 	normSkill := strings.ToLower(skillName)
 
 	if normTarget != "" && strings.HasSuffix(norm, normTarget) {
 		return true
 	}
-	return strings.Contains(norm, normSkill+"/skill.md")
+	return normSkill != "" && strings.Contains(norm, normSkill+"/skill.md")
 }
 
+var skillReader = regexp.MustCompile(`(?i)^(?:cat|type|get-content|gc|more|head|tail|sed|less|bat|read-file)\s+|\.read_(?:text|bytes)\(|\bopen\(`)
+
 func commandReadsSkill(cmd, skillName, skillPath string) bool {
-	norm := strings.ToLower(strings.ReplaceAll(cmd, "\\", "/"))
-	normSkill := strings.ToLower(skillName)
-	normTarget := strings.ToLower(strings.ReplaceAll(skillPath, "\\", "/"))
-	return strings.Contains(norm, normSkill+"/skill.md") || (normTarget != "" && strings.Contains(norm, normTarget))
+	for _, part := range evalrun.Commands(cmd) {
+		if skillReader.MatchString(part) && pathMatchesSkill(part, skillName, skillPath) {
+			return true
+		}
+	}
+	return false
 }
 
 func matchesSkillRef(m map[string]any, skillName, skillPath string) bool {
@@ -1535,8 +1779,10 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 // --- Reporting helpers ---
 
 func printCaseLine(r EvalResult) {
-	status := "PASS"
-	if !r.Passed {
+	status := strings.ToUpper(r.Status)
+	if r.Status == "passed" {
+		status = "PASS"
+	} else if r.Status == "failed" {
 		status = "FAIL"
 	}
 	fmt.Printf("[%s] %-6s %-13s trigger=%-5v skill_loaded=%-5v cli_calls=%d (%dms)\n",
@@ -1546,7 +1792,7 @@ func printCaseLine(r EvalResult) {
 	}
 }
 
-func printSummary(results []EvalResult, outputPath string) float64 {
+func printSummary(results []EvalResult, outputPath string, counts map[string]int) float64 {
 	total := len(results)
 	passed := 0
 	triggerPassed := 0
@@ -1586,6 +1832,7 @@ func printSummary(results []EvalResult, outputPath string) float64 {
 
 	fmt.Println(strings.Repeat("-", 72))
 	fmt.Printf("Eval Results Saved : %s\n", outputPath)
+	fmt.Printf("Cases              : passed=%d failed=%d error=%d timeout=%d\n", counts["passed"], counts["failed"], counts["error"], counts["timeout"])
 	fmt.Printf("Trigger Check      : %d/%d (%.1f%%)\n", triggerPassed, total, pct(triggerPassed, total))
 	fmt.Printf("CLI Check          : %d/%d (%.1f%%)\n", cliPassed, total, pct(cliPassed, total))
 
@@ -1612,37 +1859,6 @@ func pct(n, total int) float64 {
 }
 
 // --- General utilities ---
-
-func buildBaseEnv(workDir string) []string {
-	env := os.Environ()
-	pathVal := os.Getenv("PATH")
-	newPath := workDir + string(os.PathListSeparator) + pathVal
-	return setEnvVar(env, "PATH", newPath)
-}
-
-func setEnvVar(env []string, key, value string) []string {
-	prefix := key + "="
-	out := make([]string, 0, len(env)+1)
-	replaced := false
-	for _, kv := range env {
-		if runtime.GOOS == "windows" {
-			if len(kv) >= len(prefix) && strings.EqualFold(kv[:len(prefix)], prefix) {
-				out = append(out, prefix+value)
-				replaced = true
-				continue
-			}
-		} else if strings.HasPrefix(kv, prefix) {
-			out = append(out, prefix+value)
-			replaced = true
-			continue
-		}
-		out = append(out, kv)
-	}
-	if !replaced {
-		out = append(out, prefix+value)
-	}
-	return out
-}
 
 func envOrDefault(key, fallback string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {

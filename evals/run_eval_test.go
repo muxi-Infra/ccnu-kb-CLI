@@ -354,6 +354,7 @@ func TestReplayEndToEndWritesResultsJSONL(t *testing.T) {
 
 	outPath := filepath.Join(tmpDir, "results.jsonl")
 	cfg := Config{
+		RunsDir:     filepath.Join(tmpDir, "runs"),
 		DatasetPath: "dataset.jsonl",
 		OutputPath:  outPath,
 		TracesDir:   tracesDir,

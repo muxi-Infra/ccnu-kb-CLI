@@ -19,3 +19,4 @@ evals/results*.jsonl
 evals/review.html
 evals/logs/
 evals/traces/
+evals/runs/

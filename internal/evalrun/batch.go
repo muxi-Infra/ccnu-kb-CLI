@@ -1,0 +1,144 @@
+package evalrun
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+)
+
+func Digest(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
+
+var safeName = regexp.MustCompile(`^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$`)
+
+func ValidID(id string) bool {
+	return safeName.MatchString(id) && filepath.IsLocal(id) && !strings.HasSuffix(id, ".")
+}
+
+// Manifest contains no raw credentials, API URLs or shell templates.
+type Manifest struct {
+	Version         int           `json:"version"`
+	Runner          string        `json:"runner"`
+	Model           string        `json:"model"`
+	Commit          string        `json:"git_commit,omitempty"`
+	Dataset         string        `json:"dataset_sha256"`
+	Skill           string        `json:"skill_sha256,omitempty"`
+	SkillName       string        `json:"skill_name"`
+	Cases           []string      `json:"cases"`
+	Mock            bool          `json:"mock_kb_server"`
+	Timeout         time.Duration `json:"timeout_ns"`
+	MaxTurns        int           `json:"max_turns"`
+	Sandbox         string        `json:"codex_sandbox"`
+	SkipPermissions bool          `json:"agy_skip_permissions"`
+	Settings        string        `json:"settings_sha256"`
+}
+
+func OpenBatch(root, id string, resume bool, manifest Manifest) (string, error) {
+	if id == "" && resume {
+		return "", errors.New("--resume requires --run-id")
+	}
+	if id == "" {
+		id = time.Now().UTC().Format("20060102-150405.000000000") + "-" + manifest.Runner
+	}
+	if !ValidID(id) {
+		return "", fmt.Errorf("invalid run id %q", id)
+	}
+	dir := filepath.Join(root, id)
+	config := filepath.Join(dir, "config.json")
+	if resume {
+		raw, err := os.ReadFile(config)
+		if err != nil {
+			return "", fmt.Errorf("resume: %w", err)
+		}
+		var previous Manifest
+		if err := json.Unmarshal(raw, &previous); err != nil {
+			return "", err
+		}
+		a, _ := json.Marshal(previous)
+		b, _ := json.Marshal(manifest)
+		if !bytes.Equal(a, b) {
+			return "", errors.New("resume configuration mismatch: verify dataset, cases, skill, runner, source and options")
+		}
+	} else {
+		if err := os.MkdirAll(root, 0700); err != nil {
+			return "", err
+		}
+		if err := os.Mkdir(dir, 0700); err != nil {
+			return "", fmt.Errorf("create batch (use --resume for an existing run): %w", err)
+		}
+		if err := WriteJSON(config, manifest); err != nil {
+			return "", err
+		}
+	}
+	return dir, nil
+}
+
+func WriteJSON(path string, v any) error {
+	return Atomic(path, func(w io.Writer) error {
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+		return enc.Encode(v)
+	})
+}
+
+func Atomic(path string, write func(io.Writer) error) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".eval-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	err = write(f)
+	if err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), path)
+}
+
+// ReadJournal ignores only the uncommitted trailing fragment of an interrupted
+// append. A damaged committed line must never be silently skipped.
+func ReadJournal[T any](path string, visit func(T) error) error {
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	reader := bufio.NewReader(f)
+	for n := 1; ; n++ {
+		line, err := reader.ReadBytes('\n')
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var item T
+		if err := json.Unmarshal(line, &item); err != nil {
+			return fmt.Errorf("results line %d: %w", n, err)
+		}
+		if err := visit(item); err != nil {
+			return fmt.Errorf("results line %d: %w", n, err)
+		}
+	}
+}
