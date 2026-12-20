@@ -16,7 +16,7 @@ import (
 )
 
 func main() {
-	if code, ok := evalrun.MockCLI(); ok {
+	if code, ok := evalrun.PinnedCLI(); ok {
 		os.Exit(code)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -59,7 +59,8 @@ func parseFlags(fs *flag.FlagSet, args []string) (driver.Config, error) {
 	fs.DurationVar(&cfg.Timeout, "timeout", 120*time.Second, "Timeout per test case")
 	fs.IntVar(&cfg.Concurrency, "concurrency", 1, "Number of test cases to execute in parallel")
 	fs.StringVar(&cfg.OnlyIDs, "only", "", "Optional comma-separated list of test case IDs to run")
-	fs.BoolVar(&cfg.MockKBServer, "mock-kb-server", false, "Start a local mock ccnu-kb-service and set CCNU_KB_BASE_URL for kbctl calls")
+	fs.BoolVar(&cfg.MockKBServer, "mock-kb-server", false, "Force kbctl to use a local mock service (excludes --kb-base-url)")
+	fs.StringVar(&cfg.KBBaseURL, "kb-base-url", "", "Force kbctl to use this HTTP(S) service base URL (excludes --mock-kb-server)")
 	fs.BoolVar(&cfg.AgySkipPermissions, "agy-skip-permissions", false, "Pass --dangerously-skip-permissions when using --runner agy")
 	fs.StringVar(&cfg.CodexSandbox, "codex-sandbox", "read-only", "Sandbox mode for --runner codex (read-only|workspace-write|danger-full-access)")
 	fs.StringVar(&cfg.OpenAIBaseURL, "openai-base-url", "", "Base URL for --runner openai (defaults to OPENAI_BASE_URL or https://api.openai.com/v1)")
@@ -71,6 +72,9 @@ func parseFlags(fs *flag.FlagSet, args []string) (driver.Config, error) {
 	}
 	if fs.NArg() > 0 {
 		return cfg, fmt.Errorf("unexpected positional argument %q", fs.Arg(0))
+	}
+	if wasSet(fs, "kb-base-url") && strings.TrimSpace(cfg.KBBaseURL) == "" {
+		return cfg, fmt.Errorf("--kb-base-url requires a service URL")
 	}
 	if wasSet(fs, "compare") && strings.TrimSpace(cfg.Compare) == "" {
 		return cfg, fmt.Errorf("--compare requires at least two run IDs")

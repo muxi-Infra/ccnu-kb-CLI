@@ -63,7 +63,8 @@ func runSubprocess(ctx context.Context, cfg Config, tc TestCase) Trace {
 		return executionError(cfg.Runner, err)
 	}
 	defer os.RemoveAll(dir)
-	if err := evalrun.Populate(cfg.WorkDir, dir, cfg.SkillPath, cfg.mockURL); err != nil {
+	endpoint := cfg.kbEndpoint()
+	if err := evalrun.Populate(cfg.WorkDir, dir, cfg.SkillPath, endpoint); err != nil {
 		return executionError(cfg.Runner, err)
 	}
 	if cfg.Runner == "codex" || cfg.Runner == "agy" {
@@ -87,7 +88,7 @@ func runSubprocess(ctx context.Context, cfg Config, tc TestCase) Trace {
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.WaitDelay = 2 * time.Second
 	cmd.Dir = dir
-	cmd.Env = evalrun.Environment(dir, cfg.mockURL)
+	cmd.Env = evalrun.Environment(dir, endpoint.BaseURL)
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

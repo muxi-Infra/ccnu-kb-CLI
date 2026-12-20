@@ -91,7 +91,12 @@ func batchManifest(cfg Config, cases []TestCase) (evalrun.Manifest, error) {
 			m.Commit = strings.TrimSpace(string(commit))
 		}
 	}
-	settings, _ := json.Marshal([]any{cfg.WorkDir, cfg.SkillPath, cfg.RunnerCmd, cfg.OpenAIBaseURL, cfg.TracesDir, os.Getenv("CCNU_KB_BASE_URL"), cfg.ReplayRound, cfg.ReplayAttempt})
+	// Distinguish a pinned URL from the same URL used as a CLI default.
+	var backend any = os.Getenv("CCNU_KB_BASE_URL")
+	if cfg.KBBaseURL != "" {
+		backend = cfg.kbEndpoint()
+	}
+	settings, _ := json.Marshal([]any{cfg.WorkDir, cfg.SkillPath, cfg.RunnerCmd, cfg.OpenAIBaseURL, cfg.TracesDir, backend, cfg.ReplayRound, cfg.ReplayAttempt})
 	m.Settings = evalrun.Digest(settings)
 	return m, nil
 }

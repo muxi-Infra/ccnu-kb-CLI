@@ -19,9 +19,9 @@ import (
 	"ccnu-kb-cli/internal/evalrun"
 )
 
-// A test binary copied into a mock workspace must serve the same CLI as main.
+// A test binary copied into a pinned workspace must serve the same CLI as main.
 func TestMain(m *testing.M) {
-	if code, ok := evalrun.MockCLI(); ok {
+	if code, ok := evalrun.PinnedCLI(); ok {
 		os.Exit(code)
 	}
 	os.Exit(m.Run())
@@ -94,26 +94,27 @@ func TestWindowsCommands(t *testing.T) {
 func TestMockOverridesExplicitURL(t *testing.T) {
 	mock := startMockKBServer()
 	defer mock.Close()
+	endpoint := evalrun.KBEndpoint{BaseURL: mock.URL, Mock: true}
 	var hits atomic.Int32
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1); w.WriteHeader(500) }))
 	defer other.Close()
 	for _, command := range []string{"kbctl --base-url " + other.URL + " info", "kbctl info --base-url=" + other.URL} {
-		c := execLocalCommand(t.Context(), command, "", mock.URL)
+		c := execLocalCommand(t.Context(), command, "", endpoint)
 		if c.Command != command || *c.ExitCode != 0 || !strings.Contains(c.Stdout, "0.2.0-mock") {
 			t.Fatalf("%+v", c)
 		}
 	}
-	c := execLocalCommand(t.Context(), "kbctl search --stdin", `{"q":"test"}`, mock.URL)
+	c := execLocalCommand(t.Context(), "kbctl search --stdin", `{"q":"test"}`, endpoint)
 	if *c.ExitCode != 0 {
 		t.Fatal(c)
 	}
 	for _, command := range []string{"echo test", "kbctl info; echo test", "kbctl info | cat", "kbctl info > file", "kbctl info && echo test"} {
-		if *execLocalCommand(t.Context(), command, "", mock.URL).ExitCode == 0 {
+		if *execLocalCommand(t.Context(), command, "", endpoint).ExitCode == 0 {
 			t.Errorf("accepted %s", command)
 		}
 	}
 	dir := t.TempDir()
-	if err := evalrun.Populate(t.TempDir(), dir, "", mock.URL); err != nil {
+	if err := evalrun.Populate(t.TempDir(), dir, "", endpoint); err != nil {
 		t.Fatal(err)
 	}
 	bin := "kbctl"
@@ -150,7 +151,7 @@ func TestSecretsAndIsolation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := evalrun.Populate(src, dst, "", ""); err != nil {
+	if err := evalrun.Populate(src, dst, "", evalrun.KBEndpoint{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dst, ".env")); !os.IsNotExist(err) {

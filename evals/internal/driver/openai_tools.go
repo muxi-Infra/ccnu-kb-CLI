@@ -97,7 +97,7 @@ func (s *openAISession) executeTool(ctx context.Context, call chatToolCall) (str
 		if err := json.Unmarshal([]byte(call.Function.Arguments), &args); err != nil || strings.TrimSpace(args.Command) == "" {
 			return "", errors.New("invalid run_command arguments")
 		}
-		cliCall := execLocalCommand(ctx, args.Command, args.Stdin, s.cfg.mockURL)
+		cliCall := execLocalCommand(ctx, args.Command, args.Stdin, s.cfg.kbEndpoint())
 		s.trace.CLICalls = append(s.trace.CLICalls, cliCall)
 		resultJSON, _ := json.Marshal(cliCall)
 		s.events = append(s.events, map[string]any{
@@ -110,14 +110,14 @@ func (s *openAISession) executeTool(ctx context.Context, call chatToolCall) (str
 	}
 }
 
-func execLocalCommand(ctx context.Context, command, stdin, mock string) CLICall {
+func execLocalCommand(ctx context.Context, command, stdin string, endpoint evalrun.KBEndpoint) CLICall {
 	var stdout, stderr bytes.Buffer
 	args, err := evalrun.Args(command)
 	code := 1
 	if err != nil {
 		stderr.WriteString(err.Error())
 	} else {
-		code = evalrun.RunKB(ctx, args, strings.NewReader(stdin), &stdout, &stderr, mock)
+		code = evalrun.RunKB(ctx, args, strings.NewReader(stdin), &stdout, &stderr, endpoint)
 	}
 	return CLICall{Command: command, Stdin: stdin, ExitCode: &code, Stdout: stdout.String(), Stderr: stderr.String()}
 }

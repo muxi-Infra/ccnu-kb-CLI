@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"ccnu-kb-cli/internal/evalrun"
 )
 
 // Config holds runtime options for an evaluation batch.
@@ -37,6 +39,7 @@ type Config struct {
 	Concurrency        int
 	OnlyIDs            string
 	MockKBServer       bool
+	KBBaseURL          string
 	AgySkipPermissions bool
 	CodexSandbox       string
 	OpenAIBaseURL      string
@@ -45,7 +48,24 @@ type Config struct {
 	FailUnder          float64
 }
 
+func (cfg Config) kbEndpoint() evalrun.KBEndpoint {
+	if cfg.mockURL != "" {
+		return evalrun.KBEndpoint{BaseURL: cfg.mockURL, Mock: true}
+	}
+	return evalrun.KBEndpoint{BaseURL: cfg.KBBaseURL}
+}
+
 func (cfg *Config) prepare() ([]TestCase, error) {
+	if cfg.KBBaseURL != "" {
+		if cfg.MockKBServer {
+			return nil, errors.New("--kb-base-url and --mock-kb-server are mutually exclusive")
+		}
+		cfg.KBBaseURL = strings.TrimSpace(cfg.KBBaseURL)
+		if err := cfg.kbEndpoint().Validate(); err != nil {
+			return nil, fmt.Errorf("--kb-base-url: %w", err)
+		}
+		cfg.KBBaseURL = strings.TrimRight(cfg.KBBaseURL, "/")
+	}
 	if cfg.Repeat < 0 || cfg.Append < 0 || cfg.ReplayRound < 0 || cfg.ReplayAttempt < 0 || math.IsNaN(cfg.FailUnder) || cfg.FailUnder < 0 || cfg.FailUnder > 100 {
 		return nil, errors.New("invalid round, attempt or --fail-under value")
 	}
