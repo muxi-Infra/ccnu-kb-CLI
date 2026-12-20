@@ -85,6 +85,38 @@ func TestBatchResumeAndRetry(t *testing.T) {
 	}
 }
 
+func TestKBBaseURLBatchIdentity(t *testing.T) {
+	cfg := replayConfig(t)
+	cfg.Runner = "codex"
+	const baseURL = "https://kb.example.org/api"
+	manifest := func(addr string) evalrun.Manifest {
+		t.Helper()
+		cfg.KBBaseURL = addr
+		cases, err := cfg.prepare()
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := batchManifest(cfg, cases)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	t.Setenv("CCNU_KB_BASE_URL", baseURL)
+	if _, err := evalrun.OpenBatch(cfg.RunsDir, cfg.RunID, false, manifest(baseURL)); err != nil {
+		t.Fatal(err)
+	}
+	for _, addr := range []string{"", baseURL + "/other"} {
+		if _, err := evalrun.OpenBatch(cfg.RunsDir, cfg.RunID, true, manifest(addr)); err == nil || !strings.Contains(err.Error(), "mismatch") {
+			t.Fatalf("expected mismatch for %q, got %v", addr, err)
+		}
+	}
+	t.Setenv("CCNU_KB_BASE_URL", "http://localhost:8000")
+	if _, err := evalrun.OpenBatch(cfg.RunsDir, cfg.RunID, true, manifest(baseURL+"/")); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestInterruptedBatch(t *testing.T) {
 	var calls atomic.Int32
 	ctx, cancel := context.WithCancel(t.Context())

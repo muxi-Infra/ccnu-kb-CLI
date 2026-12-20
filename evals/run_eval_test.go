@@ -28,6 +28,27 @@ func TestBatchFlags(t *testing.T) {
 	}
 }
 
+func TestKBBaseURLFlags(t *testing.T) {
+	const baseURL = "https://kb.example.org/api"
+	cfg, err := parseFlags(flag.NewFlagSet("eval", flag.ContinueOnError), []string{"--kb-base-url", baseURL})
+	if err != nil || cfg.KBBaseURL != baseURL || cfg.MockKBServer {
+		t.Fatalf("unexpected KB settings: %q, mock=%t, err=%v", cfg.KBBaseURL, cfg.MockKBServer, err)
+	}
+	for _, args := range [][]string{
+		{"--kb-base-url", baseURL, "--mock-kb-server"},
+		{"--kb-base-url="}, {"--kb-base-url", "  "},
+		{"--kb-base-url", "kb.example.org"}, {"--kb-base-url", "ftp://kb.example.org"},
+		{"--kb-base-url", "http://:8080"}, {"--kb-base-url", "http://localhost:65536"},
+		{"--kb-base-url", "https://user:secret@kb.example.org"},
+		{"--kb-base-url", baseURL + "?q=x"}, {"--kb-base-url", baseURL + "#foo"},
+	} {
+		err := run(t.Context(), flag.NewFlagSet("eval", flag.ContinueOnError), args)
+		if err == nil || !strings.Contains(err.Error(), "--kb-base-url") || strings.Contains(err.Error(), "secret") {
+			t.Errorf("expected KB URL validation error for %v, got %v", args, err)
+		}
+	}
+}
+
 func TestFlagDefaults(t *testing.T) {
 	const key = "example-key-private"
 	t.Setenv("OPENAI_API_KEY", key)

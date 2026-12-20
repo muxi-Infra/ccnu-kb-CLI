@@ -95,14 +95,40 @@ func TestMockOverridesExplicitURL(t *testing.T) {
 	mock := startMockKBServer()
 	defer mock.Close()
 	endpoint := evalrun.KBEndpoint{BaseURL: mock.URL, Mock: true}
+	for _, addr := range []string{"http://kb.example.org", "https://127.0.0.1"} {
+		if err := (evalrun.KBEndpoint{BaseURL: addr, Mock: true}).Validate(); err == nil {
+			t.Errorf("accepted unsafe mock endpoint %q", addr)
+		}
+	}
+	checkPinnedCLI(t, endpoint)
+}
+
+func TestKBBaseURLOverridesExplicitURL(t *testing.T) {
+	mock := startMockKBServer()
+	defer mock.Close()
+	// Require the path prefix on every request.
+	mux := http.NewServeMux()
+	mux.Handle("/kb/", http.StripPrefix("/kb", mock.Config.Handler))
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	cfg := Config{KBBaseURL: srv.URL + "/kb/"}
+	checkPinnedCLI(t, cfg.kbEndpoint())
+}
+
+func checkPinnedCLI(t *testing.T, endpoint evalrun.KBEndpoint) {
+	t.Helper()
 	var hits atomic.Int32
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1); w.WriteHeader(500) }))
 	defer other.Close()
-	for _, command := range []string{"kbctl --base-url " + other.URL + " info", "kbctl info --base-url=" + other.URL} {
+	t.Setenv("CCNU_KB_BASE_URL", other.URL)
+	for _, command := range []string{"kbctl info", "kbctl --base-url " + other.URL + " info", "kbctl info --base-url=" + other.URL} {
 		c := execLocalCommand(t.Context(), command, "", endpoint)
 		if c.Command != command || *c.ExitCode != 0 || !strings.Contains(c.Stdout, "0.2.0-mock") {
 			t.Fatalf("%+v", c)
 		}
+	}
+	if c := execLocalCommand(t.Context(), "kbctl info --base-url invalid", "", endpoint); *c.ExitCode != 2 {
+		t.Fatalf("skipped original URL validation: %+v", c)
 	}
 	c := execLocalCommand(t.Context(), "kbctl search --stdin", `{"q":"test"}`, endpoint)
 	if *c.ExitCode != 0 {
@@ -122,10 +148,10 @@ func TestMockOverridesExplicitURL(t *testing.T) {
 		bin += ".exe"
 	}
 	cmd := exec.CommandContext(t.Context(), filepath.Join(dir, bin), "info", "--base-url", other.URL)
-	cmd.Env = evalrun.Environment(dir, mock.URL)
+	cmd.Env = evalrun.Environment(dir, other.URL)
 	out, err := cmd.CombinedOutput()
 	if err != nil || !bytes.Contains(out, []byte("0.2.0-mock")) {
-		t.Fatalf("mock CLI: %v %s", err, out)
+		t.Fatalf("pinned CLI: %v %s", err, out)
 	}
 	if hits.Load() != 0 {
 		t.Fatalf("contacted other server %d times", hits.Load())
