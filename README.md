@@ -90,8 +90,24 @@ kbctl record DOC-1 DOC-2 --meta-only --concurrency 4
 - `help`、`--help`、`-h` 不计入业务命令。澄清用例允许查看帮助，禁止执行业务命令，并要求非空回复，脚本不判断回复的语义。负样本禁止任何 `kbctl` 调用，包括帮助。
 - OpenAI 的命令工具仅接受单条 `kbctl` 命令，直接调用本项目的 CLI 逻辑。需要 `--stdin` 时通过工具的 `stdin` 字段传入内容。
 - 外部 Runner 在独立临时目录中运行，使用源码、Skill 和 CLI 的副本。子进程仅继承选定的环境变量，使用本机已登录的 Runner。`agy` 默认保留权限检查；在不支持 `--mode auto` 沙箱的 Windows 环境中无头运行 `agy` 时，需传 `--agy-skip-permissions` 或在 `agy` 的 `settings.json` 中配置 `permissions.allow`，否则工具调用会被自动拒绝。临时目录无法限制对绝对路径和网络的访问，外部 Runner 和 `--runner-cmd` 应来自可信来源。
-- `--mock-kb-server` 让评测提供的 `kbctl` 在校验参数后固定请求本地 Mock，保留模型生成的原始命令用于判分。它只作用于这个 CLI，模型请求、其他程序或直接 HTTP 请求仍可能访问网络。
 - 日志会遮盖配置的 API Key 和部分常见凭据。分享前仍需检查用例文本和 Trace 中的敏感内容。
+
+### 选择评测用的知识库后端
+
+| 评测参数 | 评测提供的 `kbctl` 实际请求的地址 |
+|---|---|
+| 两项均省略 | 依次使用模型命令中的 `--base-url`、环境变量 `CCNU_KB_BASE_URL`、默认值 `http://localhost:8000` |
+| `--mock-kb-server` | 评测程序启动的本地 Mock |
+| `--kb-base-url URL` | 指定的 `ccnu-kb-service` 根地址。支持 HTTP、HTTPS 和路径前缀，不能包含用户凭据、查询参数或片段 |
+
+`--kb-base-url` 与 `--mock-kb-server` 互斥。两种模式都会先校验模型生成的参数，再固定请求地址，判分仍使用原始命令。例如用例 `hp-10` 要求模型指定 `http://10.10.0.8:8000`，下面的命令会保留这一判分要求，并将实际请求发往测试服务。
+
+```powershell
+# 将示例地址替换为 Runner 可访问的知识库服务根地址
+go run ./evals --runner codex --kb-base-url https://kb.example.org/api --only hp-10
+```
+
+用 `--resume`、`--append` 或 `--retry-failed` 继续批次时，保留原来的后端参数。切换后端需新建批次。固定地址只影响评测提供的 `kbctl`，不改变模型接口（`--openai-base-url`）、其他程序或直接 HTTP 请求的目标。`replay` 仅读取已有 Trace，不发起知识库请求。
 
 ### 排查低通过率
 
@@ -160,6 +176,7 @@ go run ./evals/run_eval.go --runner replay --traces-dir evals/runs/smoke-01/trac
 | `--runner` | `auto` | 执行后端：`auto` \| `agy` \| `codex` \| `claude` \| `openai` \| `custom` \| `replay` |
 | `--runner-cmd` | 空 | `--runner custom` 时的命令模板（使用 `{prompt}` 占位符） |
 | `--mock-kb-server` | `false` | 评测提供的 `kbctl` 固定请求内置模拟服务 |
+| `--kb-base-url` | 空 | 强制评测提供的 `kbctl` 请求指定的知识库服务根地址，与 `--mock-kb-server` 互斥 |
 | `--dataset` | `evals/dataset.jsonl` | 评测数据集路径 |
 | `--runs-dir` | `evals/runs` | 批次归档根目录 |
 | `--run-id` | 自动生成 | 使用字母、数字、下划线、连字符和非首尾的点 |
