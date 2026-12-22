@@ -25,6 +25,7 @@ type ExpectedCLI struct {
 	Flags           map[string]any    `json:"flags,omitempty"`
 	InputModesAnyOf []string          `json:"input_modes_any_of,omitempty"`
 	JSONBody        *ExpectedJSONSpec `json:"json_body,omitempty"`
+	AllowExitCodes  []int             `json:"allow_exit_codes,omitempty"`
 }
 
 // TestCase mirrors one JSONL record in evals/dataset.jsonl.

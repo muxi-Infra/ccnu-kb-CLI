@@ -181,6 +181,16 @@ func validateExpectedCLI(spec *ExpectedCLI) error {
 			}
 		}
 	}
+	seenCodes := make(map[int]bool, len(spec.AllowExitCodes))
+	for _, code := range spec.AllowExitCodes {
+		if code < 0 || code > 5 {
+			return fmt.Errorf("allow_exit_codes entry %d out of valid kbctl range [0..5]", code)
+		}
+		if seenCodes[code] {
+			return fmt.Errorf("duplicate allow_exit_codes entry %d", code)
+		}
+		seenCodes[code] = true
+	}
 	return nil
 }
 

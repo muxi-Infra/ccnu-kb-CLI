@@ -289,38 +289,88 @@ func ParseJudgeResponse(raw string) (reasoning string, verdict string, err error
 }
 
 // extractJudgeJSON strips optional markdown code fences (```json ... ```) and extracts
-// the JSON object even if incidental text surrounds the fenced block.
+// the balanced JSON object even if incidental prose (including `{...}` placeholders)
+// appears around it.
 func extractJudgeJSON(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return ""
 	}
-	// Prefer a fenced code block if present.
-	if start := strings.Index(s, "```"); start >= 0 {
-		rest := s[start+3:]
-		if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
-			rest = rest[nl+1:]
-		} else {
-			rest = strings.TrimPrefix(rest, "json")
+	// 1. Prefer fenced code blocks (scan all blocks, preferring the last valid JSON object).
+	var fencedBlocks []string
+	rem := s
+	for {
+		start := strings.Index(rem, "```")
+		if start < 0 {
+			break
 		}
-		if end := strings.Index(rest, "```"); end >= 0 {
-			candidate := strings.TrimSpace(rest[:end])
-			if candidate != "" {
-				return candidate
-			}
+		afterOpen := rem[start+3:]
+		if nl := strings.IndexByte(afterOpen, '\n'); nl >= 0 {
+			afterOpen = afterOpen[nl+1:]
+		} else if strings.HasPrefix(strings.ToLower(afterOpen), "json") {
+			afterOpen = afterOpen[4:]
+		}
+		end := strings.Index(afterOpen, "```")
+		if end < 0 {
+			break
+		}
+		if candidate := strings.TrimSpace(afterOpen[:end]); candidate != "" {
+			fencedBlocks = append(fencedBlocks, candidate)
+		}
+		rem = afterOpen[end+3:]
+	}
+	for i := len(fencedBlocks) - 1; i >= 0; i-- {
+		if obj, ok := findBestJSONObject(fencedBlocks[i]); ok {
+			return obj
 		}
 	}
-	// If already starts with '{', return as-is so trailing junk is caught unless balanced object needed.
-	if strings.HasPrefix(s, "{") && strings.HasSuffix(s, "}") {
-		return s
+	if len(fencedBlocks) > 0 {
+		return fencedBlocks[len(fencedBlocks)-1]
 	}
-	// Fallback: locate the first '{' and matching last '}'.
-	if first := strings.IndexByte(s, '{'); first >= 0 {
-		if last := strings.LastIndexByte(s, '}'); last > first {
-			return strings.TrimSpace(s[first : last+1])
-		}
+
+	// 2. Scan raw text for balanced JSON objects using encoding/json's lexer.
+	if obj, ok := findBestJSONObject(s); ok {
+		return obj
 	}
 	return s
+}
+
+func findBestJSONObject(s string) (string, bool) {
+	var lastValidObj string
+	var lastJudgeObj string
+	for i := 0; i < len(s); i++ {
+		if s[i] != '{' {
+			continue
+		}
+		dec := json.NewDecoder(strings.NewReader(s[i:]))
+		var rawObj json.RawMessage
+		if err := dec.Decode(&rawObj); err != nil {
+			continue
+		}
+		trimmed := strings.TrimSpace(string(rawObj))
+		if !strings.HasPrefix(trimmed, "{") {
+			continue
+		}
+		lastValidObj = trimmed
+		var probe map[string]json.RawMessage
+		if json.Unmarshal(rawObj, &probe) == nil {
+			if _, hasR := probe["reasoning"]; hasR {
+				lastJudgeObj = trimmed
+			} else if _, hasV := probe["verdict"]; hasV {
+				lastJudgeObj = trimmed
+			}
+		}
+		if offset := int(dec.InputOffset()); offset > 1 {
+			i += offset - 1
+		}
+	}
+	if lastJudgeObj != "" {
+		return lastJudgeObj, true
+	}
+	if lastValidObj != "" {
+		return lastValidObj, true
+	}
+	return "", false
 }
 
 func runJudge(parent context.Context, cfg Config, promptTemplate string, tc TestCase, toolOutput, finalAnswer string) JudgeResult {
@@ -353,7 +403,7 @@ func runJudge(parent context.Context, cfg Config, promptTemplate string, tc Test
 	if err != nil {
 		jr.Status = "error"
 		jr.FailureType = "judge_error"
-		jr.Reason = redactSecret(err.Error(), cfg.JudgeAPIKey)
+		jr.Reason = redactSecret(redactSecret(err.Error(), cfg.JudgeAPIKey), cfg.OpenAIAPIKey)
 		return jr
 	}
 
@@ -361,7 +411,9 @@ func runJudge(parent context.Context, cfg Config, promptTemplate string, tc Test
 	if parseErr != nil {
 		jr.Status = "error"
 		jr.FailureType = "judge_error"
-		jr.Reason = fmt.Sprintf("%v (raw: %s)", parseErr, truncateStr(strings.TrimSpace(rawResp), 240))
+		safeErr := redactSecret(redactSecret(parseErr.Error(), cfg.JudgeAPIKey), cfg.OpenAIAPIKey)
+		safeRaw := redactSecret(redactSecret(strings.TrimSpace(rawResp), cfg.JudgeAPIKey), cfg.OpenAIAPIKey)
+		jr.Reason = fmt.Sprintf("%s (raw: %s)", safeErr, truncateStr(safeRaw, 240))
 		return jr
 	}
 

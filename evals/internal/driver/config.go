@@ -145,10 +145,16 @@ func (cfg *Config) prepare() ([]TestCase, error) {
 		}
 		cfg.judgePromptTemplate = string(rawPrompt)
 		cfg.judgePromptDigest = evalrun.Digest(rawPrompt)
-	} else if !cfg.SkipJudge {
-		// All selected cases have use_judge=false; no judge invocation will occur.
+	} else {
+		// Judge will not execute (--skip-judge or all selected cases have use_judge=false).
+		// Clear judge fields so config.json, summary.json, and settings_sha256 remain clean.
 		cfg.JudgeRunner = ""
 		cfg.JudgeModel = ""
+		cfg.JudgeBaseURL = ""
+		cfg.JudgeAPIKey = ""
+		cfg.JudgeTimeout = 0
+		cfg.judgePromptTemplate = ""
+		cfg.judgePromptDigest = ""
 	}
 	return cases, nil
 }

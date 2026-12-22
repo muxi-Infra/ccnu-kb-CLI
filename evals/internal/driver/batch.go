@@ -100,7 +100,11 @@ func batchManifest(cfg Config, cases []TestCase) (evalrun.Manifest, error) {
 	if cfg.KBBaseURL != "" {
 		backend = cfg.kbEndpoint()
 	}
-	settings, _ := json.Marshal([]any{cfg.WorkDir, cfg.SkillPath, cfg.RunnerCmd, cfg.OpenAIBaseURL, cfg.TracesDir, backend, cfg.ReplayRound, cfg.ReplayAttempt, cfg.JudgeBaseURL, cfg.JudgeTimeout})
+	settingItems := []any{cfg.WorkDir, cfg.SkillPath, cfg.RunnerCmd, cfg.OpenAIBaseURL, cfg.TracesDir, backend, cfg.ReplayRound, cfg.ReplayAttempt}
+	if !cfg.SkipJudge && cfg.JudgeRunner != "" {
+		settingItems = append(settingItems, cfg.JudgeBaseURL, cfg.JudgeTimeout)
+	}
+	settings, _ := json.Marshal(settingItems)
 	m.Settings = evalrun.Digest(settings)
 	return m, nil
 }

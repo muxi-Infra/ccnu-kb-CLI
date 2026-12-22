@@ -25,7 +25,10 @@ func Unwrap(s string) string {
 			s = joined
 		} else if len(s) >= 2 && (s[0] == '"' || s[0] == '\'') && s[0] == s[len(s)-1] {
 			if s[0] == '"' {
-				s = strings.ReplaceAll(s[1:len(s)-1], "\\\"", "\"")
+				inner := s[1 : len(s)-1]
+				inner = strings.ReplaceAll(inner, "\\\"", "\"")
+				inner = strings.ReplaceAll(inner, "`\"", "\"")
+				s = inner
 			} else {
 				s = strings.ReplaceAll(s[1:len(s)-1], "''", "'")
 			}
@@ -46,13 +49,31 @@ func joinQuotedArg(s string) (string, bool) {
 			return "", false
 		}
 		i := 1
-		for ; i < len(s) && s[i] != q; i++ {
-			if q == '"' && s[i] == '\\' && i+1 < len(s) && (s[i+1] == '"' || s[i+1] == '\\') {
-				i++
+		for ; i < len(s); i++ {
+			if q == '"' {
+				if s[i] == '\\' && i+1 < len(s) && (s[i+1] == '"' || s[i+1] == '\\') {
+					i++
+					b.WriteByte(s[i])
+					continue
+				}
+				if s[i] == '`' && i+1 < len(s) && (s[i+1] == '"' || s[i+1] == '`') {
+					i++
+					b.WriteByte(s[i])
+					continue
+				}
+			} else if q == '\'' {
+				if s[i] == '\'' && i+1 < len(s) && s[i+1] == '\'' {
+					i++
+					b.WriteByte('\'')
+					continue
+				}
+			}
+			if s[i] == q {
+				break
 			}
 			b.WriteByte(s[i])
 		}
-		if i == len(s) || i+1 < len(s) && s[i+1] == q {
+		if i == len(s) {
 			return "", false
 		}
 		s = s[i+1:]
@@ -63,35 +84,59 @@ func joinQuotedArg(s string) (string, bool) {
 // Commands returns simple shell segments in order. Only the last segment can
 // use the enclosing shell's exit status. Quoted separators are data.
 func Commands(command string) []string {
-	parts, _ := Split(command)
+	parts, _ := SplitWithPipes(command)
 	return parts
 }
 
-// Split also reports whether the last segment consumes a real pipe. A quoted
-// "|" or the shell's || operator cannot serve as stdin evidence.
+// Split returns simple shell segments and reports whether the last segment
+// consumes a real pipe. Use SplitWithPipes when inspecting intermediate segments.
 func Split(command string) ([]string, bool) {
+	parts, piped := SplitWithPipes(command)
+	if len(piped) == 0 {
+		return parts, false
+	}
+	return parts, piped[len(piped)-1]
+}
+
+// SplitWithPipes splits an unwrapped shell command into segments and returns a
+// parallel boolean slice where piped[i] is true iff parts[i] immediately follows
+// a real pipe operator '|'. A quoted '|' or logical '||' is never treated as a pipe.
+func SplitWithPipes(command string) ([]string, []bool) {
 	s := Unwrap(command)
 	var result []string
-	var piped, lastPiped bool
-	add := func(part string) {
+	var pipedFlags []bool
+	piped := false
+	add := func(part string) bool {
 		part = strings.TrimSpace(part)
 		if part == "" {
-			return
+			return false
 		}
 		if loc := executable.FindStringIndex(part); loc != nil {
 			part = strings.TrimSpace("kbctl " + part[loc[1]:])
 		}
 		result = append(result, part)
-		lastPiped = piped
+		pipedFlags = append(pipedFlags, piped)
+		return true
 	}
 	start := 0
 	var quote byte
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if quote != 0 {
-			if c == '\\' && quote == '"' && i+1 < len(s) && s[i+1] == '"' {
-				i++
-				continue
+			if quote == '"' {
+				if c == '\\' && i+1 < len(s) && (s[i+1] == '"' || s[i+1] == '\\') {
+					i++
+					continue
+				}
+				if c == '`' && i+1 < len(s) && (s[i+1] == '"' || s[i+1] == '`') {
+					i++
+					continue
+				}
+			} else if quote == '\'' {
+				if c == '\'' && i+1 < len(s) && s[i+1] == '\'' {
+					i++
+					continue
+				}
 			}
 			if c == quote {
 				quote = 0
@@ -105,17 +150,27 @@ func Split(command string) ([]string, bool) {
 			if c == '&' && strings.TrimSpace(s[start:i]) == "" {
 				continue
 			}
-			add(s[start:i])
-			piped = c == '|'
-			if i+1 < len(s) && (c == '&' || c == '|') && s[i+1] == c {
+			added := add(s[start:i])
+			if c == '|' {
+				if i+1 < len(s) && s[i+1] == '|' {
+					piped = false
+					i++
+				} else {
+					piped = true
+				}
+			} else if c == '\n' && !added && piped {
+				// Preserve pipe state across a line continuation right after '|'.
+			} else {
 				piped = false
-				i++
+				if i+1 < len(s) && c == '&' && s[i+1] == '&' {
+					i++
+				}
 			}
 			start = i + 1
 		}
 	}
 	add(s[start:])
-	return result, lastPiped
+	return result, pipedFlags
 }
 
 func IsKB(s string) bool { return s == "kbctl" || strings.HasPrefix(s, "kbctl ") }

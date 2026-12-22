@@ -259,11 +259,12 @@ func evaluateCLI(tc TestCase, trace Trace) CheckResult {
 
 	for _, call := range trace.CLICalls {
 		// The shell reports the exit status of the last segment only.
-		parts, piped := evalrun.Split(call.Command)
+		parts, pipedFlags := evalrun.SplitWithPipes(call.Command)
 		if len(parts) == 0 {
 			continue
 		}
-		last := parts[len(parts)-1]
+		lastIdx := len(parts) - 1
+		last := parts[lastIdx]
 		if !evalrun.IsKB(last) || evalrun.IsHelp(last) {
 			// A trailing shell command masks kbctl's exit status. Only
 			// attribute a structured error if there is a single business kbctl call.
@@ -280,7 +281,8 @@ func evaluateCLI(tc TestCase, trace Trace) CheckResult {
 				}
 			}
 			if business != "" {
-				parsed, err := parseKBCommand(business, call.Stdin, parts[:businessIdx], businessIdx > 0 && piped)
+				upstream, isPiped := pipelineUpstreamSegments(parts, pipedFlags, businessIdx)
+				parsed, err := parseKBCommand(business, call.Stdin, upstream, isPiped)
 				if err == nil {
 					if matched, _ := matchExpectedCLI(tc.ExpectedCLI, parsed); matched && (!result.CommandMatched || result.FailureType == "cli_nonzero_exit") {
 						if kind := structuredFailure(call); kind != "" {
@@ -293,7 +295,8 @@ func evaluateCLI(tc TestCase, trace Trace) CheckResult {
 			continue
 		}
 
-		parsed, err := parseKBCommand(last, call.Stdin, parts[:len(parts)-1], piped)
+		upstream, isPiped := pipelineUpstreamSegments(parts, pipedFlags, lastIdx)
+		parsed, err := parseKBCommand(last, call.Stdin, upstream, isPiped)
 		if err != nil {
 			lastMismatch = err.Error()
 			continue
@@ -304,7 +307,7 @@ func evaluateCLI(tc TestCase, trace Trace) CheckResult {
 			continue
 		}
 
-		kind := commandFailure(call)
+		kind := commandFailureForExpected(call, tc.ExpectedCLI)
 		if kind == "" {
 			return CheckResult{Passed: true, CommandMatched: true, Reason: "matching kbctl command succeeded"}
 		}

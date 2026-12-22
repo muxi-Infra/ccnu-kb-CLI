@@ -124,9 +124,9 @@ func tokenizeCommand(s string) ([]string, error) {
 					continue
 				}
 			}
-			// PowerShell backtick escape inside double-quoted string (e.g. `").
-			if r == '`' && i+1 < len(runes) && runes[i+1] == '"' {
-				buf.WriteRune('"')
+			// PowerShell backtick escape inside double-quoted string (e.g. `" or ``).
+			if r == '`' && i+1 < len(runes) && (runes[i+1] == '"' || runes[i+1] == '`') {
+				buf.WriteRune(runes[i+1])
 				i++
 				continue
 			}
@@ -193,10 +193,28 @@ func parseKBCommand(kbSegment string, callStdin string, upstreamParts []string, 
 			namePart := tok
 			valPart := ""
 			hasEq := false
-			if eq := strings.IndexByte(tok, '='); eq > 0 {
-				namePart = tok[:eq]
-				valPart = tok[eq+1:]
-				hasEq = true
+			// Handle attached short value flags (pflag style: -q转专业 or -q=转专业).
+			if !strings.HasPrefix(tok, "--") {
+				tokRunes := []rune(tok)
+				if len(tokRunes) > 2 {
+					short := strings.ToLower(string(tokRunes[1]))
+					if alias, ok := kbShortAliases[short]; ok && kbValueFlags[alias] {
+						namePart = "-" + short
+						hasEq = true
+						if tokRunes[2] == '=' {
+							valPart = string(tokRunes[3:])
+						} else {
+							valPart = string(tokRunes[2:])
+						}
+					}
+				}
+			}
+			if !hasEq {
+				if eq := strings.IndexByte(tok, '='); eq > 0 {
+					namePart = tok[:eq]
+					valPart = tok[eq+1:]
+					hasEq = true
+				}
 			}
 			name := canonicalFlagName(namePart)
 			if kbBoolFlags[name] {
@@ -283,6 +301,40 @@ var (
 	psHereStringRx = regexp.MustCompile(`(?s)@['"]\r?\n?(.*?)\r?\n?['"]@`)
 	psArrayItemRx  = regexp.MustCompile(`['"]([^'"]+)['"]`)
 )
+
+// pipelineUpstreamSegments extracts only the segments belonging to the active
+// pipe chain feeding parts[targetIdx] (plus any preceding segments if the pipe
+// source is a $var reference or a semicolon-split PowerShell hashtable @{...}).
+func pipelineUpstreamSegments(parts []string, piped []bool, targetIdx int) ([]string, bool) {
+	if targetIdx <= 0 || targetIdx >= len(parts) || targetIdx >= len(piped) || !piped[targetIdx] {
+		return nil, false
+	}
+	chainStart := targetIdx
+	for chainStart > 0 && piped[chainStart] {
+		chainStart--
+	}
+	// If the pipe starts with ConvertTo-Json preceded by a semicolon-split @{ ... },
+	// extend back to the segment opening '@{'.
+	if chainStart+1 < targetIdx && strings.Contains(strings.ToLower(parts[chainStart+1]), "convertto-json") {
+		if strings.HasSuffix(strings.TrimSpace(parts[chainStart]), "}") && !strings.Contains(parts[chainStart], "@{") {
+			for s := chainStart - 1; s >= 0; s-- {
+				if strings.Contains(parts[s], "@{") {
+					chainStart = s
+					break
+				}
+				if piped[s+1] {
+					continue
+				}
+			}
+		}
+	}
+	// If the pipe head is a PowerShell variable ($body | kbctl ...), include earlier
+	// segments so extractPipedPayload can resolve `$body = ...`.
+	if strings.HasPrefix(strings.TrimSpace(parts[chainStart]), "$") && chainStart > 0 {
+		return parts[:targetIdx], true
+	}
+	return parts[chainStart:targetIdx], true
+}
 
 // extractPipedPayload extracts the literal text piped into kbctl from upstream
 // shell segments (PowerShell string literal, here-string, echo/printf/Write-Output,
@@ -476,9 +528,20 @@ func splitTopLevel(s string, seps ...byte) []string {
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if quote != 0 {
-			if c == '\\' && quote == '"' && i+1 < len(s) {
-				i++
-				continue
+			if quote == '"' {
+				if c == '\\' && i+1 < len(s) && (s[i+1] == '"' || s[i+1] == '\\') {
+					i++
+					continue
+				}
+				if c == '`' && i+1 < len(s) && (s[i+1] == '"' || s[i+1] == '`') {
+					i++
+					continue
+				}
+			} else if quote == '\'' {
+				if c == '\'' && i+1 < len(s) && s[i+1] == '\'' {
+					i++
+					continue
+				}
 			}
 			if c == quote {
 				quote = 0
