@@ -79,3 +79,51 @@ func TestHelpAndPipeline(t *testing.T) {
 		}
 	}
 }
+
+func TestAllowExitCodesForRealBackendScenarios(t *testing.T) {
+	cases, err := loadDataset("../../dataset.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hp07List, err := filterCases(cases, "hp-07", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hp07 := hp07List[0]
+	hp09List, err := filterCases(cases, "hp-09", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hp09 := hp09List[0]
+
+	batchCmd := "kbctl record DOC-004049c93f0b2308 DOC-00a1b2c3d4e5f607 DOC-009876543210abcd --meta-only"
+	// Exit 5 partial success (1 hit + 2 404s) should pass Layer 1 and qualify for Layer 2 Judge.
+	partialStdout := `{"ok":false,"command":"record","data":{"total":3,"succeeded":1,"failed":2,"results":[{"id":"DOC-004049c93f0b2308","ok":true},{"id":"DOC-00a1b2c3d4e5f607","ok":false,"error":{"type":"not_found","code":"record_not_found","http_status":404}}]}}`
+	trPartial := Trace{SkillLoaded: true, FinalOutput: "1条成功，2条404", CLICalls: []CLICall{{Command: batchCmd, ExitCode: intPtr(5), Stdout: partialStdout}}}
+	res := EvaluateCase(hp07, trPartial, "ccnu-kb-cli")
+	if !res.Passed || !res.CLICheck.Passed {
+		t.Fatalf("hp-07 exit 5 partial_success should pass Layer 1: %+v", res)
+	}
+	if ok, reason := ShouldRunJudge(hp07, res, trPartial, false); !ok {
+		t.Fatalf("hp-07 exit 5 should enter Layer 2 Judge, got skip: %s", reason)
+	}
+
+	// Exit 1/3 with network_error in batch results must STILL fail as network_error.
+	netStdout := `{"ok":false,"command":"record","data":{"total":3,"succeeded":0,"failed":3,"results":[{"id":"DOC-004049c93f0b2308","ok":false,"error":{"type":"network_error","code":"network_error"}}]}}`
+	resNet := EvaluateCase(hp07, Trace{SkillLoaded: true, FinalOutput: "err", CLICalls: []CLICall{{Command: batchCmd, ExitCode: intPtr(3), Stdout: netStdout}}}, "ccnu-kb-cli")
+	if resNet.Passed || resNet.Status != "error" || resNet.FailureType != "network_error" {
+		t.Fatalf("hp-07 network_error must still fail as error: %+v", resNet)
+	}
+
+	// hp-09: exit 3 with structured /v1/readyz checks JSON passes Layer 1, whereas network_error fails.
+	unreadyStdout := `{"ok":false,"command":"ready","data":{"ok":false,"checks":{"postgres":{"ok":true},"qdrant":{"ok":false}}}}`
+	trUnready := Trace{SkillLoaded: true, FinalOutput: "qdrant 未就绪", CLICalls: []CLICall{{Command: "kbctl ready", ExitCode: intPtr(3), Stdout: unreadyStdout}}}
+	resReady := EvaluateCase(hp09, trUnready, "ccnu-kb-cli")
+	if !resReady.Passed {
+		t.Fatalf("hp-09 exit 3 with readyz checks payload should pass Layer 1: %+v", resReady)
+	}
+	resReadyNet := EvaluateCase(hp09, Trace{SkillLoaded: true, FinalOutput: "连不上", CLICalls: []CLICall{{Command: "kbctl ready", ExitCode: intPtr(3), Stderr: `{"ok":false,"error":{"type":"network_error"}}`}}}, "ccnu-kb-cli")
+	if resReadyNet.Passed || resReadyNet.FailureType != "network_error" {
+		t.Fatalf("hp-09 network_error must still report network_error: %+v", resReadyNet)
+	}
+}

@@ -40,6 +40,16 @@ func TestParseJudgeResponse(t *testing.T) {
 			wantVerdict: "PASS",
 		},
 		{
+			name:        "valid_prose_with_braces_before_json",
+			raw:         "{tool_output} 与 {\"id\":\"DOC-1\"} 核验结果如下：\n{\"reasoning\":\"包含 { 与 } 字符但结构平衡。\",\"verdict\":\"PASS\"}\n以上。",
+			wantVerdict: "PASS",
+		},
+		{
+			name:        "valid_multiple_fences_picks_judge_json",
+			raw:         "参考片段：\n```\n{tool_output}\n```\n最终判定：\n```json\n{\"reasoning\":\"忠实无误。\",\"verdict\":\"FAIL\"}\n```",
+			wantVerdict: "FAIL",
+		},
+		{
 			name:      "reject_verdict_before_reasoning",
 			raw:       `{"verdict":"PASS","reasoning":"顺序颠倒。"}`,
 			wantErr:   true,
@@ -285,5 +295,60 @@ func TestTwoLayerBatchWithMockOpenAIJudge(t *testing.T) {
 	s := readJSON[summary](t, filepath.Join(dir, "summary.json"))
 	if s.TriggerPassed != 3 || s.CLIPassed != 3 || s.JudgePassed != 1 || s.JudgeFailed != 0 || s.JudgeErrors != 1 || s.JudgeSkipped != 1 {
 		t.Fatalf("unexpected two-layer summary metrics: %+v", s)
+	}
+}
+
+func TestJudgeParseErrorRedactsSecretsAndSkipJudgeCleansManifest(t *testing.T) {
+	const secretKey = "sk-judge-super-secret-999"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Malformed judge output echoing back the secret key and a Bearer token.
+		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":"invalid json leaking %s and Bearer tok_abc123"}}]}`, secretKey)
+	}))
+	defer srv.Close()
+
+	cfg := Config{
+		JudgeRunner:  "openai",
+		JudgeBaseURL: srv.URL,
+		JudgeAPIKey:  secretKey,
+		JudgeModel:   "mock",
+	}
+	jr := runJudge(t.Context(), cfg, "{{input}} {{tool_output}} {{final_answer}} {{grading_criteria}}", TestCase{Input: "q"}, "", "ans")
+	if jr.Status != "error" || jr.FailureType != "judge_error" {
+		t.Fatalf("expected judge_error, got %+v", jr)
+	}
+	if strings.Contains(jr.Reason, secretKey) || strings.Contains(jr.Reason, "tok_abc123") {
+		t.Fatalf("secret leaked in judge_error reason: %q", jr.Reason)
+	}
+
+	// Verify --skip-judge clears JudgeRunner/JudgeModel and ignores judge flags on --resume.
+	skipCfg := replayConfig(t)
+	skipCfg.OnlyIDs = "hp-09"
+	skipCfg.SkipJudge = true
+	skipCfg.JudgeRunner = "auto"
+	skipCfg.JudgeModel = "unused-model"
+	skipCfg.JudgeBaseURL = "https://judge1.example/v1"
+	skipCfg.JudgeTimeout = 30_000_000_000
+	if err := saveTraceFile(skipCfg.TracesDir, "hp-09", Trace{
+		Runner:      "codex",
+		SkillLoaded: true,
+		CLICalls:    []CLICall{{Command: "kbctl ready", ExitCode: intPtr(0)}},
+		FinalOutput: "all ready",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(t.Context(), skipCfg); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(skipCfg.RunsDir, skipCfg.RunID)
+	s := readJSON[summary](t, filepath.Join(dir, "summary.json"))
+	if s.JudgeRunner != "" || s.JudgeModel != "" {
+		t.Fatalf("--skip-judge summary retained judge fields: %+v", s)
+	}
+	// Resuming with different JudgeTimeout / JudgeBaseURL under --skip-judge must not mismatch config.json.
+	skipCfg.Resume = true
+	skipCfg.JudgeBaseURL = "https://judge2.example/v1"
+	skipCfg.JudgeTimeout = 90_000_000_000
+	if err := Run(t.Context(), skipCfg); err != nil {
+		t.Fatalf("resume under --skip-judge failed on unrelated judge options: %v", err)
 	}
 }
