@@ -217,6 +217,9 @@ func verifyRecord(dir string, tc TestCase, r EvalResult, skillName string) error
 		return fmt.Errorf("invalid archived trace %s: %w", r.TracePath, err)
 	}
 	expected := EvaluateCase(tc, tr, skillName)
+	if r.JudgeCheck != nil {
+		ApplyJudgeResult(&expected, *r.JudgeCheck)
+	}
 	expected.RepeatIndex, expected.Attempt, expected.ExecutionReason = r.RepeatIndex, r.Attempt, r.ExecutionReason
 	expected.TracePath, expected.TraceSHA256, expected.DurationMs = r.TracePath, r.TraceSHA256, r.DurationMs
 	if !reflect.DeepEqual(expected, r) {
@@ -228,7 +231,10 @@ func verifyRecord(dir string, tc TestCase, r EvalResult, skillName string) error
 func (h *history) commit(cfg Config, f *os.File, item completedCase) error {
 	s := &h.slots[item.index]
 	n, why := s.next()
-	r := EvaluateCase(s.Case, item.trace, cfg.SkillName)
+	r := item.result
+	if r.ID == "" {
+		r = EvaluateCase(s.Case, item.trace, cfg.SkillName)
+	}
 	r.RepeatIndex, r.Attempt, r.ExecutionReason = s.Round, n, why
 	r.DurationMs = item.elapsed
 	name := traceName(s.Case.ID, s.Round, n)

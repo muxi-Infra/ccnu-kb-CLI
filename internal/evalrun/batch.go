@@ -39,6 +39,10 @@ type Manifest struct {
 	MaxTurns        int           `json:"max_turns"`
 	Sandbox         string        `json:"codex_sandbox"`
 	SkipPermissions bool          `json:"agy_skip_permissions"`
+	SkipJudge       bool          `json:"skip_judge,omitempty"`
+	JudgeRunner     string        `json:"judge_runner,omitempty"`
+	JudgeModel      string        `json:"judge_model,omitempty"`
+	JudgePrompt     string        `json:"judge_prompt_sha256,omitempty"`
 	Settings        string        `json:"settings_sha256"`
 }
 

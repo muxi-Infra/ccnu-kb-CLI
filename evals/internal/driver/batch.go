@@ -46,6 +46,9 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	defer lock.Close()
 	fmt.Printf("[eval] run-id=%s runner=%s cases=%d concurrency=%d dir=%s\n", filepath.Base(dir), cfg.Runner, len(cases), cfg.Concurrency, dir)
+	if cfg.SkipJudge || cfg.JudgeRunner != "" {
+		PrintJudgeEnvSummary(cfg, cfg.judgeEnvInfo)
+	}
 	cfg.RunID = filepath.Base(dir)
 	h, pending, err := openHistory(dir, cfg, cases)
 	if err != nil {
@@ -71,9 +74,10 @@ func batchManifest(cfg Config, cases []TestCase) (evalrun.Manifest, error) {
 		return evalrun.Manifest{}, err
 	}
 	m := evalrun.Manifest{
-		Version: 3, SkillVersion: cfg.SkillVersion, Runner: cfg.Runner, Model: cfg.Model,
+		Version: 4, SkillVersion: cfg.SkillVersion, Runner: cfg.Runner, Model: cfg.Model,
 		Dataset: evalrun.Digest(data), SkillName: cfg.SkillName, Mock: cfg.MockKBServer,
 		Timeout: cfg.Timeout, MaxTurns: cfg.MaxTurns, Sandbox: cfg.CodexSandbox, SkipPermissions: cfg.AgySkipPermissions,
+		SkipJudge: cfg.SkipJudge, JudgeRunner: cfg.JudgeRunner, JudgeModel: cfg.JudgeModel, JudgePrompt: cfg.judgePromptDigest,
 	}
 	for _, tc := range cases {
 		m.Cases = append(m.Cases, tc.ID)
@@ -96,7 +100,7 @@ func batchManifest(cfg Config, cases []TestCase) (evalrun.Manifest, error) {
 	if cfg.KBBaseURL != "" {
 		backend = cfg.kbEndpoint()
 	}
-	settings, _ := json.Marshal([]any{cfg.WorkDir, cfg.SkillPath, cfg.RunnerCmd, cfg.OpenAIBaseURL, cfg.TracesDir, backend, cfg.ReplayRound, cfg.ReplayAttempt})
+	settings, _ := json.Marshal([]any{cfg.WorkDir, cfg.SkillPath, cfg.RunnerCmd, cfg.OpenAIBaseURL, cfg.TracesDir, backend, cfg.ReplayRound, cfg.ReplayAttempt, cfg.JudgeBaseURL, cfg.JudgeTimeout})
 	m.Settings = evalrun.Digest(settings)
 	return m, nil
 }

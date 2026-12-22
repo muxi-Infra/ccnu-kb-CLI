@@ -11,6 +11,7 @@ import (
 type completedCase struct {
 	index   int
 	trace   Trace
+	result  EvalResult
 	elapsed int64
 }
 
@@ -26,8 +27,22 @@ func (h *history) runPending(ctx context.Context, cfg Config, indices []int) err
 		pending <- i
 	}
 	close(pending)
-	execute := func(ctx context.Context, i int) Trace {
-		return executeCase(ctx, cfg, h.slots[i].Case)
+	execute := func(ctx context.Context, i int) (Trace, EvalResult) {
+		tc := h.slots[i].Case
+		trace := executeCase(ctx, cfg, tc)
+		// Layer 1: Deterministic code hard assertions.
+		res := EvaluateCase(tc, trace, cfg.SkillName)
+		// Layer 2: LLM-as-a-Judge when use_judge=true and Layer-1 preconditions hold.
+		if run, skipReason := ShouldRunJudge(tc, res, trace, cfg.SkipJudge); run {
+			jr := runJudge(ctx, cfg, cfg.judgePromptTemplate, tc, res.ToolOutput, res.FinalAnswer)
+			ApplyJudgeResult(&res, jr)
+		} else {
+			ApplyJudgeResult(&res, JudgeResult{
+				Status: "skipped",
+				Reason: skipReason,
+			})
+		}
+		return trace, res
 	}
 	err = runWorkers(ctx, min(cfg.Concurrency, len(indices)), pending, execute, func(item completedCase) error {
 		if err := h.commit(cfg, f, item); err != nil {
@@ -44,7 +59,7 @@ func (h *history) runPending(ctx context.Context, cfg Config, indices []int) err
 
 // runWorkers limits concurrent executions and serializes collection. It waits
 // for every in-flight execution to exit before releasing the batch.
-func runWorkers(parent context.Context, concurrency int, pending <-chan int, execute func(context.Context, int) Trace, collect func(completedCase) error) error {
+func runWorkers(parent context.Context, concurrency int, pending <-chan int, execute func(context.Context, int) (Trace, EvalResult), collect func(completedCase) error) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	done := make(chan completedCase)
@@ -63,12 +78,12 @@ func runWorkers(parent context.Context, concurrency int, pending <-chan int, exe
 					return
 				}
 				start := time.Now()
-				trace := execute(ctx, i)
+				trace, res := execute(ctx, i)
 				if ctx.Err() != nil {
 					return
 				}
 				select {
-				case done <- completedCase{index: i, trace: trace, elapsed: time.Since(start).Milliseconds()}:
+				case done <- completedCase{index: i, trace: trace, result: res, elapsed: time.Since(start).Milliseconds()}:
 				case <-ctx.Done():
 					return
 				}

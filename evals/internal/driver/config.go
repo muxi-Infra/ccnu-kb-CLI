@@ -14,38 +14,49 @@ import (
 
 // Config holds runtime options for an evaluation batch.
 type Config struct {
-	RunsDir            string
-	RunID              string
-	Resume             bool
-	Repeat             int
-	Append             int
-	RetryFailed        bool
-	Compare            string
-	SkillVersion       string
-	ReplayRound        int
-	ReplayAttempt      int
-	replayIndex        map[string]EvalResult
-	mockURL            string
-	DatasetPath        string
-	OutputPath         string
-	TracesDir          string
-	Runner             string
-	RunnerCmd          string
-	Model              string
-	SkillName          string
-	SkillPath          string
-	WorkDir            string
-	Timeout            time.Duration
-	Concurrency        int
-	OnlyIDs            string
-	MockKBServer       bool
-	KBBaseURL          string
-	AgySkipPermissions bool
-	CodexSandbox       string
-	OpenAIBaseURL      string
-	OpenAIAPIKey       string
-	MaxTurns           int
-	FailUnder          float64
+	RunsDir             string
+	RunID               string
+	Resume              bool
+	Repeat              int
+	Append              int
+	RetryFailed         bool
+	Compare             string
+	SkillVersion        string
+	ReplayRound         int
+	ReplayAttempt       int
+	replayIndex         map[string]EvalResult
+	mockURL             string
+	DatasetPath         string
+	OutputPath          string
+	TracesDir           string
+	Runner              string
+	RunnerCmd           string
+	Model               string
+	SkillName           string
+	SkillPath           string
+	WorkDir             string
+	Timeout             time.Duration
+	Concurrency         int
+	OnlyIDs             string
+	Limit               int
+	MockKBServer        bool
+	KBBaseURL           string
+	AgySkipPermissions  bool
+	CodexSandbox        string
+	OpenAIBaseURL       string
+	OpenAIAPIKey        string
+	MaxTurns            int
+	FailUnder           float64
+	SkipJudge           bool
+	JudgeRunner         string
+	JudgeModel          string
+	JudgePromptPath     string
+	JudgeBaseURL        string
+	JudgeAPIKey         string
+	JudgeTimeout        time.Duration
+	judgePromptTemplate string
+	judgePromptDigest   string
+	judgeEnvInfo        JudgeEnvResolution
 }
 
 func (cfg Config) kbEndpoint() evalrun.KBEndpoint {
@@ -66,8 +77,8 @@ func (cfg *Config) prepare() ([]TestCase, error) {
 		}
 		cfg.KBBaseURL = strings.TrimRight(cfg.KBBaseURL, "/")
 	}
-	if cfg.Repeat < 0 || cfg.Append < 0 || cfg.ReplayRound < 0 || cfg.ReplayAttempt < 0 || math.IsNaN(cfg.FailUnder) || cfg.FailUnder < 0 || cfg.FailUnder > 100 {
-		return nil, errors.New("invalid round, attempt or --fail-under value")
+	if cfg.Repeat < 0 || cfg.Append < 0 || cfg.ReplayRound < 0 || cfg.ReplayAttempt < 0 || cfg.Limit < 0 || math.IsNaN(cfg.FailUnder) || cfg.FailUnder < 0 || cfg.FailUnder > 100 {
+		return nil, errors.New("invalid round, attempt, --limit or --fail-under value")
 	}
 	if (cfg.Resume && cfg.RetryFailed) || (cfg.Append > 0 && (cfg.Resume || cfg.RetryFailed)) || (cfg.existing() && cfg.Repeat > 1) {
 		return nil, errors.New("choose only one of --repeat, --resume, --append and --retry-failed")
@@ -90,7 +101,7 @@ func (cfg *Config) prepare() ([]TestCase, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load dataset %s: %w", cfg.DatasetPath, err)
 	}
-	cases, err = filterCases(cases, cfg.OnlyIDs)
+	cases, err = filterCases(cases, cfg.OnlyIDs, cfg.Limit)
 	if err != nil {
 		return nil, err
 	}
@@ -113,6 +124,31 @@ func (cfg *Config) prepare() ([]TestCase, error) {
 	}
 	if cfg.RunsDir == "" {
 		cfg.RunsDir = filepath.Join(filepath.Dir(cfg.DatasetPath), "runs")
+	}
+
+	anyUseJudge := false
+	for _, tc := range cases {
+		if tc.UseJudge {
+			anyUseJudge = true
+			break
+		}
+	}
+	if !cfg.SkipJudge && anyUseJudge {
+		info, err := ResolveJudgeConfig(cfg)
+		if err != nil {
+			return nil, err
+		}
+		cfg.judgeEnvInfo = info
+		rawPrompt, err := os.ReadFile(cfg.JudgePromptPath)
+		if err != nil {
+			return nil, fmt.Errorf("read judge prompt %s: %w", cfg.JudgePromptPath, err)
+		}
+		cfg.judgePromptTemplate = string(rawPrompt)
+		cfg.judgePromptDigest = evalrun.Digest(rawPrompt)
+	} else if !cfg.SkipJudge {
+		// All selected cases have use_judge=false; no judge invocation will occur.
+		cfg.JudgeRunner = ""
+		cfg.JudgeModel = ""
 	}
 	return cases, nil
 }
