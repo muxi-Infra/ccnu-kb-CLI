@@ -86,7 +86,7 @@ kbctl record DOC-1 DOC-2 --meta-only --concurrency 4
 - **第一层（代码硬断言）**：每行须包含完整字段（`id`、`category`、`input`、`should_trigger`、`expected_cli`、`use_judge`、`grading_criteria`），拒绝未知字段、空输入、重复 ID 及类别与断言冲突的用例。无预期命令时显式填写 `"expected_cli": null`：
   - 负样本（`nc-01~nc-05`，`should_trigger: false, use_judge: false`）要求既不加载 Skill 也不调用任何 `kbctl`（含帮助命令）。
   - 拒绝/追问边界用例（`ec-01`/`ec-05`，`should_trigger: true, expected_cli: null, use_judge: true`）要求加载 Skill、不发起非法/业务 `kbctl` 调用（允许帮助命令）且返回非空回复，随后进入第二层裁判。
-  - 有结构化 `expected_cli` 的用例通过词法与参数结构化解析核验子命令、查询词、位置参数（含 `record --stdin` 管道输入）、Flag 值/范围与 `--input-json`/`--stdin` JSON 体，消除参数顺序与引号缩写误杀，并要求退出码为 0。
+  - 有结构化 `expected_cli` 的用例通过词法与参数结构化解析核验子命令、查询词（含紧凑短参数 `-q<val>`）、位置参数（含 `record --stdin` 管道输入）、Flag 值/范围与 `--input-json`/`--stdin` JSON 体，消除参数顺序与引号缩写误杀。默认要求退出码为 0；若配置了 `allow_exit_codes`（如 `hp-07` 允许 `[0, 4, 5]` 以兼容真实后端合成 ID 返回 404/部分成功，`hp-09` 允许 `[0, 3]` 以兼容 `/v1/readyz` 返回未就绪组件报告），则在允许的非网络错误退出码下同样放行进入第二层裁判。含合成游标或私有地址的用例（如 `hp-05`、`hp-10`）建议使用 `--mock-kb-server`（或 `--kb-base-url`）运行。
 - **第二层（LLM-as-a-Judge 忠实度评测）**：对 `use_judge: true` 且通过第一层硬断言的用例，汇总各次 `kbctl` 调用的 `stdout`/`stderr`（超长带标记截断）与最终回复，结合 `evals/judge_prompt.md` 做二元判定（`PASS` / `FAIL`）。支持复用本机隔离的 Agent CLI（`--judge-runner codex|claude|agy`，在空临时目录只读/无工具运行并通过 stdin 传长提示词）或 OpenAI 兼容接口（`--judge-runner openai`，读取 `JUDGE_BASE_URL`/`JUDGE_API_KEY`/`JUDGE_MODEL`，回退 `OPENAI_*`）。裁判调用失败或返回非法 JSON 单独记为 `judge_error`，不计入业务 `FAIL`。可用 `--skip-judge` 跳过第二层。
 - Runner 失败、Trace 解析失败、网络错误、服务不可用和 `judge_error` 记为 `error`，超时记为 `timeout`。各轮最新结果中仍有这两类状态时，批次返回非零退出码。触发、CLI 参数或裁判 `FAIL` 记为 `failed`，由 `--fail-under` 控制退出码。
 - `failure_type` 区分失败原因。触发与命令分别判定，命令命中但服务不可用时，`cli_check.command_matched` 仍为 `true`。
@@ -132,8 +132,8 @@ go run ./evals --runner codex --kb-base-url https://kb.example.org/api --only hp
 四种操作互斥。继续已有批次时指定原 `--run-id`，保留原有模型、Skill、用例选择和运行设置，去掉 `--repeat`。并发数与门槛可调整。按 Ctrl+C 中断后先用 `--resume` 补齐计划，避免重复追加轮次。
 
 - `config.json` 记录用例 ID、模型、数据集摘要、Skill 版本标签、可读取的 SKILL.md 内容摘要及 Git 提交号等。更换配置时新建批次。`plan.json` 保存计划轮数和待完成的尝试编号。
-- `traces/<id>/002-001.json` 是第 2 轮首次尝试的完整 Trace，重试写入 `002-002.json`。原始事件、最终回复和命令输入输出只在 Trace 中保存。显式指定 `--traces-dir` 的非回放运行还会导出到 `<traces-dir>/<run-id>/<id>/`。
-- `results.jsonl` 按完成顺序逐条追加并同步到磁盘。每条记录含 `repeat_index`、`attempt`、`execution_reason`、命令和退出码、判分、耗时、相对批次目录的 `trace_path` 和 `trace_sha256`。续跑会校验历史行、Trace 摘要与判分，只忽略未以换行提交的末尾残行。可用 `--output` 按轮次、数据集顺序和尝试编号另行导出，指定文件会被覆盖。
+- `traces/<id>/002-001.json` 是第 2 轮首次尝试的完整 Trace，重试写入 `002-002.json`。原始事件流（`raw_trace`）及所有非业务命令的完整未截断输入输出仅在 Trace 中保存；对于 `use_judge: true` 的用例，`results.jsonl` 会一并记录供裁判核验的 `kbctl` 业务输出 `tool_output`（超长带截断标记）、`final_answer` 和 `judge_check` 详情（`use_judge: false` 的负样本不写入这些字段）。显式指定 `--traces-dir` 的非回放运行还会导出到 `<traces-dir>/<run-id>/<id>/`。
+- `results.jsonl` 按完成顺序逐条追加并同步到磁盘。每条记录含 `repeat_index`、`attempt`、`execution_reason`、命令和退出码、各层判分、耗时、相对批次目录的 `trace_path` 和 `trace_sha256`。续跑会校验历史行、Trace 摘要与判分，只忽略未以换行提交的末尾残行。常规评测默认按轮次和数据集顺序额外导出到 `evals/results.jsonl`（可通过 `--output` 覆盖路径；比较模式下 `--output` 默认为空，指定时导出比较 JSON）。
 - `summary.json` 中的 `total` 为用例数乘以轮数。`first_attempt_pass_rate` 按各轮首次尝试计算，包含执行错误和超时，用于 `--fail-under`。`final_pass_rate` 和 `pass_rate` 按每轮最新尝试计算。重试不增加分母。例如一条用例运行两轮，首次结果一过一败，失败轮重试成功，首次通过率为 50%，最终通过率为 100%。
 - `cases` 列出每条用例各轮的首次、最终状态和通过率。按首次结果分为全部通过、部分通过（`unstable`）和从未通过。判断模型稳定性时应多轮实测，并结合 `first_infrastructure_error_rate` 和 `first_failure_types` 排查环境影响。单轮结果只能说明本次表现。
 
@@ -191,7 +191,7 @@ go run ./evals/run_eval.go --runner replay --traces-dir evals/runs/smoke-01/trac
 | `--retry-failed` | `false` | 重试每轮最新未通过的用例 |
 | `--skill-version` | 空 | 便于识别的 Skill 版本标签 |
 | `--compare` | 空 | 逗号分隔的两个及以上批次 ID，可搭配 `--runs-dir` 和 `--output` |
-| `--output` | 空 | 导出全部尝试的 JSONL，比较模式下导出 JSON |
+| `--output` | `evals/results.jsonl` | 评测模式下默认导出全部尝试的 JSONL；`--compare` 模式下默认为空（指定时导出比较 JSON） |
 | `--replay-round` | `1` | 回放来源的轮次 |
 | `--replay-attempt` | `0` | 回放来源的尝试编号，0 取最新 |
 | `--traces-dir` | 空 | 回放时作为输入目录，默认读 `evals/traces`。其他模式下额外导出 Trace |
@@ -201,6 +201,9 @@ go run ./evals/run_eval.go --runner replay --traces-dir evals/runs/smoke-01/trac
 | `--judge-runner` | `auto` | 第二层裁判后端：`auto` \| `codex` \| `claude` \| `agy` \| `openai` |
 | `--judge-model` | 空 | 可选覆盖裁判模型名（回退 `JUDGE_MODEL` / `OPENAI_MODEL`） |
 | `--judge-prompt` | `evals/judge_prompt.md` | 第二层裁判提示词模板路径 |
+| `--judge-base-url` | 空 | `--judge-runner openai` 的接口根地址（默认读 `JUDGE_BASE_URL` 或 `OPENAI_BASE_URL`，回退 `https://api.openai.com/v1`） |
+| `--judge-api-key` | 空 | `--judge-runner openai` 的 API Key（默认读 `JUDGE_API_KEY` 或 `OPENAI_API_KEY`） |
+| `--judge-timeout` | `2m` | 单次 LLM 裁判调用超时时间 |
 | `--skip-judge` | `false` | 跳过第二层 LLM 裁判，仅运行第一层代码硬断言 |
 | `--concurrency` | `1` | 并发执行用例数 |
 | `--timeout` | `2m` | 单条用例超时时间 |
