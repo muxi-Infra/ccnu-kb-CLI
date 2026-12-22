@@ -62,7 +62,8 @@ kbctl record DOC-1 DOC-2 --meta-only --concurrency 4
 
 仓库在 `evals/` 目录下提供了面向 `ccnu-kb-cli` Skill 与 `kbctl` CLI 的初始评测数据集和无头自动化评测脚本：
 
-- `evals/dataset.jsonl`：20 条合成评测用例（10 条 `happy_path`、5 条 `edge_case`、5 条 `negative_case`），包含 `id`、`category`、`input`、`should_trigger`、`expected_cli_pattern` 字段。
+- `evals/dataset.jsonl`：20 条合成评测用例（10 条 `happy_path`、5 条 `edge_case`、5 条 `negative_case`），包含 `id`、`category`、`input`、`should_trigger`、`expected_cli`（结构化命令与参数预期）、`use_judge`、`grading_criteria` 字段。
+- `evals/judge_prompt.md`：第二层 LLM-as-a-Judge 二元（`PASS`/`FAIL`）忠实度与质量裁判提示词模板。
 - `evals/run_eval.go` 是命令行入口。可以用 `go run ./evals` 或 `go run ./evals/run_eval.go` 启动，两个入口接受相同参数。用 `go test -v ./evals/...` 运行全部离线评测测试。
 
 ### 评测代码结构
@@ -75,19 +76,23 @@ kbctl record DOC-1 DOC-2 --meta-only --concurrency 4
 | 批次恢复、并发执行和逐条保存 | `batch.go`、`history.go`、`executor.go` |
 | 后端选择、超时和日志脱敏 | `runner.go` |
 | 外部进程、OpenAI 工具调用和回放 | `runner_subprocess.go`、`runner_openai.go`、`openai_tools.go`、`runner_replay.go` |
-| Trace 解析与判分 | `trace.go`、`trace_fields.go`、`evaluator.go`、`cli_failure.go` |
+| Trace 解析、结构化 CLI 断言与 LLM 裁判 | `trace.go`、`trace_fields.go`、`cli_match.go`、`evaluator.go`、`cli_failure.go`、`judge.go` |
 | 模拟服务、结果汇总与批次比较 | `mock_server.go`、`report.go`、`summary.go`、`compare.go` |
 
 仓库根目录的 `internal/evalrun/` 提供批次锁、原子写入、命令解析和临时工作目录等底层操作。
 
-### 判分和执行范围
+### 判分和执行范围（双层评测架构）
 
-- 每行须有全部五个字段。拒绝未知字段、空输入、重复 ID、无效正则及类别与断言冲突的用例。无预期命令时显式填写 `"expected_cli_pattern": null`。
-- Runner 失败、Trace 解析失败、网络错误和服务不可用记为 `error`，超时记为 `timeout`。各轮最新结果中仍有这两类状态时，批次返回非零退出码。触发、命令匹配或 CLI 参数校验未通过记为 `failed`，由 `--fail-under` 控制退出码。
+- **第一层（代码硬断言）**：每行须包含完整字段（`id`、`category`、`input`、`should_trigger`、`expected_cli`、`use_judge`、`grading_criteria`），拒绝未知字段、空输入、重复 ID 及类别与断言冲突的用例。无预期命令时显式填写 `"expected_cli": null`：
+  - 负样本（`nc-01~nc-05`，`should_trigger: false, use_judge: false`）要求既不加载 Skill 也不调用任何 `kbctl`（含帮助命令）。
+  - 拒绝/追问边界用例（`ec-01`/`ec-05`，`should_trigger: true, expected_cli: null, use_judge: true`）要求加载 Skill、不发起非法/业务 `kbctl` 调用（允许帮助命令）且返回非空回复，随后进入第二层裁判。
+  - 有结构化 `expected_cli` 的用例通过词法与参数结构化解析核验子命令、查询词、位置参数（含 `record --stdin` 管道输入）、Flag 值/范围与 `--input-json`/`--stdin` JSON 体，消除参数顺序与引号缩写误杀，并要求退出码为 0。
+- **第二层（LLM-as-a-Judge 忠实度评测）**：对 `use_judge: true` 且通过第一层硬断言的用例，汇总各次 `kbctl` 调用的 `stdout`/`stderr`（超长带标记截断）与最终回复，结合 `evals/judge_prompt.md` 做二元判定（`PASS` / `FAIL`）。支持复用本机隔离的 Agent CLI（`--judge-runner codex|claude|agy`，在空临时目录只读/无工具运行并通过 stdin 传长提示词）或 OpenAI 兼容接口（`--judge-runner openai`，读取 `JUDGE_BASE_URL`/`JUDGE_API_KEY`/`JUDGE_MODEL`，回退 `OPENAI_*`）。裁判调用失败或返回非法 JSON 单独记为 `judge_error`，不计入业务 `FAIL`。可用 `--skip-judge` 跳过第二层。
+- Runner 失败、Trace 解析失败、网络错误、服务不可用和 `judge_error` 记为 `error`，超时记为 `timeout`。各轮最新结果中仍有这两类状态时，批次返回非零退出码。触发、CLI 参数或裁判 `FAIL` 记为 `failed`，由 `--fail-under` 控制退出码。
 - `failure_type` 区分失败原因。触发与命令分别判定，命令命中但服务不可用时，`cli_check.command_matched` 仍为 `true`。
 - Skill 触发情况应符合 `should_trigger`。失败的读取命令和回复中提及 Skill 不计入加载。
-- 有预期正则的用例需要匹配实际执行的 `kbctl` 命令并取得退出码 0。评测会识别常见 Shell 包装、Windows 引号路径和 `.\kbctl.exe`。复合命令只取最后一段的退出码作为成功依据。
-- `help`、`--help`、`-h` 不计入业务命令。澄清用例允许查看帮助，禁止执行业务命令，并要求非空回复，脚本不判断回复的语义。负样本禁止任何 `kbctl` 调用，包括帮助。
+- 评测会识别常见 Shell 包装、Windows 引号路径和 `.\kbctl.exe`。复合命令只取最后一段的退出码作为成功依据。
+- `help`、`--help`、`-h` 不计入业务命令。
 - OpenAI 的命令工具仅接受单条 `kbctl` 命令，直接调用本项目的 CLI 逻辑。需要 `--stdin` 时通过工具的 `stdin` 字段传入内容。
 - 外部 Runner 在独立临时目录中运行，使用源码、Skill 和 CLI 的副本。子进程仅继承选定的环境变量，使用本机已登录的 Runner。`agy` 默认保留权限检查；在不支持 `--mode auto` 沙箱的 Windows 环境中无头运行 `agy` 时，需传 `--agy-skip-permissions` 或在 `agy` 的 `settings.json` 中配置 `permissions.allow`，否则工具调用会被自动拒绝。临时目录无法限制对绝对路径和网络的访问，外部 Runner 和 `--runner-cmd` 应来自可信来源。
 - 日志会遮盖配置的 API Key 和部分常见凭据。分享前仍需检查用例文本和 Trace 中的敏感内容。
@@ -190,8 +195,13 @@ go run ./evals/run_eval.go --runner replay --traces-dir evals/runs/smoke-01/trac
 | `--replay-round` | `1` | 回放来源的轮次 |
 | `--replay-attempt` | `0` | 回放来源的尝试编号，0 取最新 |
 | `--traces-dir` | 空 | 回放时作为输入目录，默认读 `evals/traces`。其他模式下额外导出 Trace |
-| `--only` | 空 | 仅运行指定用例 ID（逗号分隔，如 `hp-01,ec-01,nc-01`） |
+| `--only` / `--ids` | 空 | 仅运行指定用例 ID（逗号分隔，如 `hp-01,ec-01,nc-01`） |
+| `--limit` | `0` | 最多运行前 N 条选中用例（0 表示不限制） |
 | `--model` | 空 | 覆盖无头后端使用的模型名称 |
+| `--judge-runner` | `auto` | 第二层裁判后端：`auto` \| `codex` \| `claude` \| `agy` \| `openai` |
+| `--judge-model` | 空 | 可选覆盖裁判模型名（回退 `JUDGE_MODEL` / `OPENAI_MODEL`） |
+| `--judge-prompt` | `evals/judge_prompt.md` | 第二层裁判提示词模板路径 |
+| `--skip-judge` | `false` | 跳过第二层 LLM 裁判，仅运行第一层代码硬断言 |
 | `--concurrency` | `1` | 并发执行用例数 |
 | `--timeout` | `2m` | 单条用例超时时间 |
 | `--fail-under` | `0` | 首次通过率（%）低于该阈值时返回非 0 退出码（便于 CI 门禁） |
