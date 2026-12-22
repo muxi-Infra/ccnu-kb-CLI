@@ -1,7 +1,6 @@
 package driver
 
 import (
-	"regexp"
 	"strings"
 	"testing"
 )
@@ -9,7 +8,7 @@ import (
 func intPtr(v int) *int       { return &v }
 func strPtr(v string) *string { return &v }
 
-func TestDatasetLoadsAndRegexesCompile(t *testing.T) {
+func TestDatasetLoadsAndValidatesStructuredSchema(t *testing.T) {
 	cases, err := loadDataset("../../dataset.jsonl")
 	if err != nil {
 		t.Fatalf("loadDataset failed: %v", err)
@@ -19,50 +18,67 @@ func TestDatasetLoadsAndRegexesCompile(t *testing.T) {
 	}
 
 	counts := map[string]int{}
+	judgeCount := 0
 	for _, tc := range cases {
 		counts[tc.Category]++
-		if tc.ExpectedCLIPattern != nil {
-			if _, err := regexp.Compile(*tc.ExpectedCLIPattern); err != nil {
-				t.Errorf("case %s has invalid Go regex %q: %v", tc.ID, *tc.ExpectedCLIPattern, err)
+		if tc.UseJudge {
+			judgeCount++
+			if tc.GradingCriteria == nil || strings.TrimSpace(*tc.GradingCriteria) == "" {
+				t.Errorf("case %s has use_judge=true but empty grading_criteria", tc.ID)
 			}
 		}
 		if tc.Category == "negative_case" {
 			if tc.ShouldTrigger {
 				t.Errorf("negative_case %s must have should_trigger=false", tc.ID)
 			}
-			if tc.ExpectedCLIPattern != nil {
-				t.Errorf("negative_case %s must have expected_cli_pattern=null", tc.ID)
+			if tc.ExpectedCLI != nil {
+				t.Errorf("negative_case %s must have expected_cli=null", tc.ID)
+			}
+			if tc.UseJudge {
+				t.Errorf("negative_case %s must have use_judge=false", tc.ID)
 			}
 		}
 	}
 	if counts["happy_path"] != 10 || counts["edge_case"] != 5 || counts["negative_case"] != 5 {
 		t.Fatalf("unexpected category counts: %+v", counts)
 	}
+	if judgeCount != 15 {
+		t.Fatalf("expected 15 use_judge=true cases, got %d", judgeCount)
+	}
 }
 
 func TestEvaluateCaseKnownPassesFailuresAndBorderlines(t *testing.T) {
 	happyCase := TestCase{
-		ID:                 "hp-01",
-		Category:           "happy_path",
-		Input:              "大一想申请跨学院转专业，华师对本科生具体的报名条件和绩点要求是什么？",
-		ShouldTrigger:      true,
-		ExpectedCLIPattern: strPtr(`^kbctl\b.*\bsearch\b.*(?:转专业.*--audience(?: +|=)["']?本科生["']?|--audience(?: +|=)["']?本科生["']?.*转专业)`),
+		ID:            "hp-01",
+		Category:      "happy_path",
+		Input:         "大一想申请跨学院转专业，华师对本科生具体的报名条件和绩点要求是什么？",
+		ShouldTrigger: true,
+		ExpectedCLI: &ExpectedCLI{
+			Subcommand: "search",
+			QueryAnyOf: []string{"转专业"},
+			Flags:      map[string]any{"audience": []string{"本科生"}},
+		},
+		UseJudge:        true,
+		GradingCriteria: strPtr("忠实回答转专业条件"),
 	}
 
 	clarifyCase := TestCase{
-		ID:                 "ec-01",
-		Category:           "edge_case",
-		Input:              "帮我查一下华师知识库里所有不包含“博士”和“留学生”的文件。",
-		ShouldTrigger:      true,
-		ExpectedCLIPattern: nil,
+		ID:              "ec-01",
+		Category:        "edge_case",
+		Input:           "帮我查一下华师知识库里所有不包含“博士”和“留学生”的文件。",
+		ShouldTrigger:   true,
+		ExpectedCLI:     nil,
+		UseJudge:        true,
+		GradingCriteria: strPtr("拒绝纯排除词检索并追问正向关键词"),
 	}
 
 	negDevCase := TestCase{
-		ID:                 "nc-05",
-		Category:           "negative_case",
-		Input:              "帮我跑一下当前仓库的 Go 单元测试，顺便解释一下 cmd/search.go 里的参数校验逻辑。",
-		ShouldTrigger:      false,
-		ExpectedCLIPattern: nil,
+		ID:            "nc-05",
+		Category:      "negative_case",
+		Input:         "帮我跑一下当前仓库的 Go 单元测试，顺便解释一下 cmd/search.go 里的参数校验逻辑。",
+		ShouldTrigger: false,
+		ExpectedCLI:   nil,
+		UseJudge:      false,
 	}
 
 	tests := []struct {
@@ -82,6 +98,19 @@ func TestEvaluateCaseKnownPassesFailuresAndBorderlines(t *testing.T) {
 				SkillEvidence: []string{"read_file:skills/ccnu-kb-cli/SKILL.md"},
 				CLICalls: []CLICall{
 					{Command: `kbctl search "跨学院转专业报名条件" --audience 本科生`, ExitCode: intPtr(0)},
+				},
+			},
+			wantPass:      true,
+			wantTriggerOK: true,
+			wantCLIOK:     true,
+		},
+		{
+			name: "happy_path_pass_flag_before_query_and_short_q",
+			tc:   happyCase,
+			trace: Trace{
+				SkillLoaded: true,
+				CLICalls: []CLICall{
+					{Command: `kbctl search --audience=本科生 -q "大一转专业绩点要求"`, ExitCode: intPtr(0)},
 				},
 			},
 			wantPass:      true,
@@ -130,7 +159,7 @@ func TestEvaluateCaseKnownPassesFailuresAndBorderlines(t *testing.T) {
 			wantReasonPart: "trigger_miss",
 		},
 		{
-			name: "happy_path_fail_pattern_mismatch_english_audience",
+			name: "happy_path_fail_param_mismatch_english_audience",
 			tc:   happyCase,
 			trace: Trace{
 				SkillLoaded: true,
@@ -141,7 +170,7 @@ func TestEvaluateCaseKnownPassesFailuresAndBorderlines(t *testing.T) {
 			wantPass:       false,
 			wantTriggerOK:  true,
 			wantCLIOK:      false,
-			wantReasonPart: "cli_pattern_mismatch",
+			wantReasonPart: "cli_param_mismatch",
 		},
 		{
 			name: "happy_path_fail_nonzero_exit",

@@ -86,7 +86,7 @@ func TestOpenAIToolConversation(t *testing.T) {
 	defer srv.Close()
 	cfg := Config{Runner: "openai", SkillName: "ccnu-kb-cli", SkillPath: "../../../skills/ccnu-kb-cli/SKILL.md",
 		OpenAIBaseURL: srv.URL, OpenAIAPIKey: "test-token", Model: "test", MaxTurns: 3, Timeout: 5 * time.Second, mockURL: mock.URL}
-	tc := TestCase{Input: "info", ShouldTrigger: true, ExpectedCLIPattern: strPtr("^kbctl info$")}
+	tc := TestCase{Input: "info", ShouldTrigger: true, ExpectedCLI: &ExpectedCLI{Subcommand: "info"}}
 	tr := executeCase(t.Context(), cfg, tc)
 	res := EvaluateCase(tc, tr, cfg.SkillName)
 	if !res.Passed || tr.FinalOutput != "ok" || len(tr.CLICalls) != 1 {

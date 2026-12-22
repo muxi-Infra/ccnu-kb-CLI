@@ -55,7 +55,7 @@ func TestReplayCodexPowerShell(t *testing.T) {
 }
 
 func TestCodexMixedQuotesAndMultiline(t *testing.T) {
-	tc := TestCase{ShouldTrigger: true, ExpectedCLIPattern: strPtr(`^kbctl search --stdin$`)}
+	tc := TestCase{ShouldTrigger: true, ExpectedCLI: &ExpectedCLI{Subcommand: "search", InputModesAnyOf: []string{"stdin"}, JSONBody: &ExpectedJSONSpec{QueryAnyOf: []string{"转专业"}}}}
 	const cmd = `pwsh -Command '$OutputEncoding.WebName; '"'{\"q\":\"转专业\"}' | kbctl search --stdin"`
 	const failure = `{"ok":false,"error":{"type":"network_error"}}`
 	tr := Trace{SkillLoaded: true, CLICalls: []CLICall{
@@ -87,12 +87,12 @@ kbctl search example"'`
 }
 
 func TestMaskedShellExit(t *testing.T) {
-	tc := TestCase{ShouldTrigger: true, ExpectedCLIPattern: strPtr("^kbctl record ")}
+	tc := TestCase{ShouldTrigger: true, ExpectedCLI: &ExpectedCLI{Subcommand: "record", ArgsContains: []string{"DOC"}}}
 	const failure = `{"ok":false,"error":{"type":"network_error"}}`
 	for _, tt := range []struct{ cmd, out, want string }{
 		{"kbctl record DOC; Get-Date", failure, "network_error"},
-		{"kbctl record DOC; Get-Date", "", "cli_pattern_mismatch"},
-		{"kbctl record DOC; kbctl ready; Get-Date", failure, "cli_pattern_mismatch"},
+		{"kbctl record DOC; Get-Date", "", "cli_param_mismatch"},
+		{"kbctl record DOC; kbctl ready; Get-Date", failure, "cli_param_mismatch"},
 	} {
 		tr := Trace{CLICalls: []CLICall{{Command: tt.cmd, ExitCode: intPtr(0), Stdout: tt.out}}}
 		if got := evaluateCLI(tc, tr); got.FailureType != tt.want {

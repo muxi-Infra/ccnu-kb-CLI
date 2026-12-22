@@ -20,7 +20,7 @@ import (
 func replayConfig(t *testing.T) Config {
 	t.Helper()
 	root := t.TempDir()
-	return Config{Runner: "replay", RunsDir: filepath.Join(root, "runs"), RunID: "batch-1", DatasetPath: "../../dataset.jsonl", TracesDir: filepath.Join(root, "source"), OnlyIDs: "hp-09,nc-01", Concurrency: 2, SkillName: "ccnu-kb-cli"}
+	return Config{Runner: "replay", RunsDir: filepath.Join(root, "runs"), RunID: "batch-1", DatasetPath: "../../dataset.jsonl", TracesDir: filepath.Join(root, "source"), OnlyIDs: "hp-09,nc-01", Concurrency: 2, SkillName: "ccnu-kb-cli", SkipJudge: true}
 }
 
 func readResults(t *testing.T, dir string) []EvalResult {
@@ -197,7 +197,7 @@ func TestRejectBrokenInput(t *testing.T) {
 			t.Errorf("accepted %q", bad)
 		}
 	}
-	if _, err := filterCases([]TestCase{{ID: "ok"}}, "ok,typo"); err == nil {
+	if _, err := filterCases([]TestCase{{ID: "ok"}}, "ok,typo", 0); err == nil {
 		t.Fatal("accepted typo")
 	}
 	for _, id := range []string{"../outside", "a/b", "a\\b", "..", ""} {
@@ -205,7 +205,7 @@ func TestRejectBrokenInput(t *testing.T) {
 			t.Fatalf("unsafe ID %q", id)
 		}
 	}
-	for _, bad := range []string{"{\"id\":\"a\"}\n{\"id\":\"A\"}", `{"id":"../outside"}`, `{"id":"ok","expected_cli_pattern":"["}`} {
+	for _, bad := range []string{"{\"id\":\"a\"}\n{\"id\":\"A\"}", `{"id":"../outside"}`, `{"id":"ok","category":"happy_path","input":"x","should_trigger":true,"expected_cli":{"subcommand":"unknown"},"use_judge":true,"grading_criteria":"c"}`} {
 		path := filepath.Join(t.TempDir(), "dataset.jsonl")
 		if err := os.WriteFile(path, []byte(bad), 0600); err != nil {
 			t.Fatal(err)

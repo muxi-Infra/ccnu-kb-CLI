@@ -22,9 +22,14 @@ func TestBatchFlags(t *testing.T) {
 			t.Error(args)
 		}
 	}
-	cfg, err := parseFlags(flag.NewFlagSet("eval", flag.ContinueOnError), []string{"--repeat", "3", "--skill-version", "v2", "--replay-attempt", "2"})
-	if err != nil || cfg.Repeat != 3 || cfg.SkillVersion != "v2" || cfg.ReplayAttempt != 2 {
+	cfg, err := parseFlags(flag.NewFlagSet("eval", flag.ContinueOnError), []string{"--repeat", "3", "--skill-version", "v2", "--replay-attempt", "2", "--ids", "hp-01,ec-01", "--limit", "2", "--skip-judge", "--judge-runner", "codex", "--judge-model", "o4-mini"})
+	if err != nil || cfg.Repeat != 3 || cfg.SkillVersion != "v2" || cfg.ReplayAttempt != 2 || cfg.OnlyIDs != "hp-01,ec-01" || cfg.Limit != 2 || !cfg.SkipJudge || cfg.JudgeRunner != "codex" || cfg.JudgeModel != "o4-mini" {
 		t.Fatal(cfg, err)
+	}
+	for _, args := range [][]string{{"--only", "hp-01", "--ids", "hp-02"}, {"--limit", "-1"}} {
+		if _, err := parseFlags(flag.NewFlagSet("eval", flag.ContinueOnError), args); err == nil {
+			t.Error(args)
+		}
 	}
 }
 
@@ -82,7 +87,7 @@ func TestReplayEndToEndWritesResultsJSONL(t *testing.T) {
 	args := []string{
 		"--dataset", "dataset.jsonl", "--runner", "replay", "--workdir", "..",
 		"--runs-dir", filepath.Join(tmpDir, "runs"), "--traces-dir", tracesDir, "--output", outPath,
-		"--only", "hp-09,nc-01", "--concurrency", "2", "--fail-under", "100",
+		"--only", "hp-09,nc-01", "--concurrency", "2", "--fail-under", "100", "--skip-judge",
 	}
 	if err := run(t.Context(), flag.NewFlagSet("eval", flag.ContinueOnError), args); err != nil {
 		t.Fatal(err)

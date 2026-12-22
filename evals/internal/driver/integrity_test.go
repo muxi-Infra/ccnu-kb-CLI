@@ -70,7 +70,7 @@ func TestFailedSkillRead(t *testing.T) {
 }
 
 func TestWindowsCommands(t *testing.T) {
-	tc := TestCase{ShouldTrigger: true, ExpectedCLIPattern: strPtr(`^kbctl\b.*\bready\b`)}
+	tc := TestCase{ShouldTrigger: true, ExpectedCLI: &ExpectedCLI{Subcommand: "ready"}}
 	for _, command := range []string{
 		`"C:\Program Files\PowerShell\7\pwsh.exe" -Command "kbctl ready"`,
 		`"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command '.\\kbctl.exe ready'`,
