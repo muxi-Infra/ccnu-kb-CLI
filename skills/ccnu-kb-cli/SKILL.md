@@ -1,11 +1,10 @@
 ---
 name: ccnu-kb-cli
 description: >-
-  Use this skill whenever querying HuaZhong Normal University (CCNU / 华中师范大学)
-  knowledge base policies, notices, regulations, academic rules, or campus
-  documents via the `kbctl` CLI (`ccnu-kb-service`), or when executing,
-  troubleshooting, or parsing `kbctl` commands (`search`, `record`, `info`,
-  `health`, `ready`).
+  Use this skill whenever query public, read-only Central China Normal University (CCNU / 华中师范大学)
+  policies, notices, regulations, and campus guides via the `kbctl` CLI, or
+  troubleshoot `kbctl` commands (`search`, `record`, `info`, `health`, `ready`).
+  Do NOT use for personal/login-required account data , real-time info , or writing/deleting KB records.
 ---
 
 # CCNU Knowledge Base CLI (`kbctl`) Skill
