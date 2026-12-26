@@ -171,6 +171,9 @@ func TestExportIterationLogAndHistory(t *testing.T) {
 	if !strings.Contains(md, "100.0% (+50.0 pp)") || !strings.Contains(md, "`hp-09`") {
 		t.Fatalf("missing delta or failed case in markdown:\n%s", md)
 	}
+	if !strings.Contains(md, "| `hp-09` | `failed` / `trigger_miss` | 0 | 0.0s | 0.0s | 待确认 (Skill 提示词) | 待填写 |") {
+		t.Fatalf("expected clean placeholder in attribution table:\n%s", md)
+	}
 
 	var entries []HistoryEntry
 	if err := evalrun.ReadJournal(histPath, func(e HistoryEntry) error {

@@ -492,7 +492,7 @@ func writeNotableCasesTable(b *bytes.Buffer, firsts []EvalResult, s summary) {
 				if len(c.First) > 0 {
 					status = c.First[0]
 				}
-				fmt.Fprintf(b, "| `%s` | `%s` | - | - | - | 待确认 | 首次通过率 %.1f%%，请查看批次归档明细 |\n", c.ID, status, c.FirstRate)
+				fmt.Fprintf(b, "| `%s` | `%s` | - | - | - | 待确认 | 待填写 |\n", c.ID, status)
 			}
 		}
 		if !wrote {
@@ -520,14 +520,13 @@ func writeNotableCasesTable(b *bytes.Buffer, firsts []EvalResult, s summary) {
 		if s.Rounds > 1 {
 			idLabel = fmt.Sprintf("`%s` (R%d)", r.ID, r.RepeatIndex)
 		}
-		fmt.Fprintf(b, "| %s | %s | %d | %s | %s | %s | %s |\n",
+		fmt.Fprintf(b, "| %s | %s | %d | %s | %s | %s | 待填写 |\n",
 			idLabel,
 			label,
 			calls,
 			fmtSec(float64(agentMs)),
 			fmtSec(float64(r.DurationMs)),
 			suggestAttribution(r, highCost),
-			summarizeCaseEvidence(r, highCost),
 		)
 	}
 	if !wrote {
@@ -547,31 +546,6 @@ func suggestAttribution(r EvalResult, highCost bool) string {
 	default:
 		return "待确认"
 	}
-}
-
-func summarizeCaseEvidence(r EvalResult, highCost bool) string {
-	var parts []string
-	if len(r.FailureReasons) > 0 {
-		parts = append(parts, r.FailureReasons[0])
-	} else if r.JudgeCheck != nil && r.JudgeCheck.Status == "failed" && r.JudgeCheck.Reasoning != "" {
-		parts = append(parts, r.JudgeCheck.Reasoning)
-	}
-	if len(r.CLICalls) > 0 {
-		firstCmd := r.CLICalls[0].Command
-		if highCost {
-			parts = append(parts, fmt.Sprintf("共调用 %d 次 CLI，首条：`%s`", len(r.CLICalls), truncateRunes(firstCmd, 72)))
-		} else {
-			codeStr := "?"
-			if r.CLICalls[0].ExitCode != nil {
-				codeStr = fmt.Sprintf("%d", *r.CLICalls[0].ExitCode)
-			}
-			parts = append(parts, fmt.Sprintf("首条命令 (exit=%s)：`%s`", codeStr, truncateRunes(firstCmd, 72)))
-		}
-	} else if !r.Passed && len(parts) == 0 {
-		parts = append(parts, "未记录到 CLI 调用")
-	}
-	text := strings.Join(parts, "；")
-	return sanitizeCell(truncateRunes(text, 160))
 }
 
 func buildReproCommand(s summary, m evalrun.Manifest, skillVer string) string {
@@ -670,12 +644,4 @@ func sanitizeCell(s string) string {
 	s = strings.ReplaceAll(s, "\r", " ")
 	s = strings.ReplaceAll(s, "|", "\\|")
 	return strings.TrimSpace(s)
-}
-
-func truncateRunes(s string, limit int) string {
-	r := []rune(s)
-	if len(r) <= limit {
-		return s
-	}
-	return string(r[:limit]) + "…"
 }
