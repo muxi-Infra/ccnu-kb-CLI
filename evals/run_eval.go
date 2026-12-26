@@ -47,6 +47,10 @@ func parseFlags(fs *flag.FlagSet, args []string) (driver.Config, error) {
 	fs.BoolVar(&cfg.RetryFailed, "retry-failed", false, "Retry each currently unsuccessful case/round in --run-id")
 	fs.StringVar(&cfg.SkillVersion, "skill-version", "", "Optional human-readable skill version (also records content digest)")
 	fs.StringVar(&cfg.Compare, "compare", "", "Compare completed run IDs (comma-separated), optionally export JSON with --output")
+	fs.StringVar(&cfg.ExportLog, "export-log", "", "Export Markdown iteration log entry for a completed run ID")
+	fs.StringVar(&cfg.CompareBase, "compare-base", "", "Optional baseline run ID to compute deltas for --export-log")
+	fs.StringVar(&cfg.LogFile, "log-file", "", "Optional Markdown iteration log file (e.g. evals/ITERATION_LOG.md) to create or prepend")
+	fs.StringVar(&cfg.HistoryFile, "history-file", "", "Optional JSONL history index file (e.g. evals/history.jsonl) to append")
 	fs.IntVar(&cfg.ReplayRound, "replay-round", 1, "Round to read from a replay source")
 	fs.IntVar(&cfg.ReplayAttempt, "replay-attempt", 0, "Attempt to replay (0 selects the latest)")
 	fs.StringVar(&cfg.OutputPath, "output", "", "Results JSONL export path (defaults to evals/results.jsonl for evaluation runs)")
@@ -99,6 +103,14 @@ func parseFlags(fs *flag.FlagSet, args []string) (driver.Config, error) {
 	if wasSet(fs, "compare") && strings.TrimSpace(cfg.Compare) == "" {
 		return cfg, fmt.Errorf("--compare requires at least two run IDs")
 	}
+	if wasSet(fs, "export-log") && strings.TrimSpace(cfg.ExportLog) == "" {
+		return cfg, fmt.Errorf("--export-log requires a run ID")
+	}
+	for _, dep := range []string{"compare-base", "log-file", "history-file"} {
+		if wasSet(fs, dep) && strings.TrimSpace(cfg.ExportLog) == "" {
+			return cfg, fmt.Errorf("--%s requires --export-log", dep)
+		}
+	}
 	if cfg.Repeat < 1 || cfg.ReplayRound < 1 || cfg.ReplayAttempt < 0 || cfg.Append <= 0 && wasSet(fs, "append") {
 		return cfg, fmt.Errorf("invalid round or attempt count")
 	}
@@ -116,6 +128,18 @@ func parseFlags(fs *flag.FlagSet, args []string) (driver.Config, error) {
 		})
 		if conflict != "" {
 			return cfg, fmt.Errorf("--compare is incompatible with --%s", conflict)
+		}
+	} else if cfg.ExportLog != "" {
+		var conflict string
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "export-log", "compare-base", "runs-dir", "output", "log-file", "history-file", "skill-version":
+			default:
+				conflict = f.Name
+			}
+		})
+		if conflict != "" {
+			return cfg, fmt.Errorf("--export-log is incompatible with --%s", conflict)
 		}
 	} else if !wasSet(fs, "output") {
 		cfg.OutputPath = filepath.Join(filepath.Dir(cfg.DatasetPath), "results.jsonl")
