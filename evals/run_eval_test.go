@@ -31,6 +31,27 @@ func TestBatchFlags(t *testing.T) {
 			t.Error(args)
 		}
 	}
+	for _, args := range [][]string{
+		{"--export-log", ""},
+		{"--compare-base", "base-1"},
+		{"--log-file", "evals/ITERATION_LOG.md"},
+		{"--history-file", "evals/history.jsonl"},
+		{"--export-log", "run-1", "--only", "hp-01"},
+		{"--export-log", "run-1", "--compare", "a,b"},
+		{"--export-log", "run-1", "--runner", "replay"},
+	} {
+		if _, err := parseFlags(flag.NewFlagSet("eval", flag.ContinueOnError), args); err == nil {
+			t.Errorf("expected flag error for %v", args)
+		}
+	}
+	expCfg, err := parseFlags(flag.NewFlagSet("eval", flag.ContinueOnError), []string{
+		"--export-log", "run-2", "--compare-base", "run-1",
+		"--log-file", "evals/ITERATION_LOG.md", "--history-file", "evals/history.jsonl",
+		"--skill-version", "v1.1",
+	})
+	if err != nil || expCfg.ExportLog != "run-2" || expCfg.CompareBase != "run-1" || expCfg.OutputPath != "" || expCfg.SkillVersion != "v1.1" {
+		t.Fatalf("unexpected export-log config: %+v, err=%v", expCfg, err)
+	}
 }
 
 func TestKBBaseURLFlags(t *testing.T) {
