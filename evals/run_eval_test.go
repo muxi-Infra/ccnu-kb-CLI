@@ -107,7 +107,7 @@ func TestReplayEndToEndWritesResultsJSONL(t *testing.T) {
 	}
 	outPath := filepath.Join(tmpDir, "results.jsonl")
 	args := []string{
-		"--dataset", "dataset.jsonl", "--runner", "replay", "--workdir", "..",
+		"--dataset", "dataset_cli_spec.jsonl", "--runner", "replay", "--workdir", "..",
 		"--runs-dir", filepath.Join(tmpDir, "runs"), "--traces-dir", tracesDir, "--output", outPath,
 		"--only", "hp-09,nc-01", "--concurrency", "2", "--fail-under", "100", "--skip-judge",
 	}

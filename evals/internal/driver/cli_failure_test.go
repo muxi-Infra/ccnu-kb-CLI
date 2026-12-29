@@ -41,7 +41,7 @@ func TestCLIClassification(t *testing.T) {
 }
 
 func TestHelpAndPipeline(t *testing.T) {
-	cases, err := loadDataset("../../dataset.jsonl")
+	cases, err := loadDataset("../../dataset_cli_spec.jsonl")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestHelpAndPipeline(t *testing.T) {
 }
 
 func TestAllowExitCodesForRealBackendScenarios(t *testing.T) {
-	cases, err := loadDataset("../../dataset.jsonl")
+	cases, err := loadDataset("../../dataset_cli_spec.jsonl")
 	if err != nil {
 		t.Fatal(err)
 	}

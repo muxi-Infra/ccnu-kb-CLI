@@ -20,7 +20,7 @@ import (
 func replayConfig(t *testing.T) Config {
 	t.Helper()
 	root := t.TempDir()
-	return Config{Runner: "replay", RunsDir: filepath.Join(root, "runs"), RunID: "batch-1", DatasetPath: "../../dataset.jsonl", TracesDir: filepath.Join(root, "source"), OnlyIDs: "hp-09,nc-01", Concurrency: 2, SkillName: "ccnu-kb-cli", SkipJudge: true}
+	return Config{Runner: "replay", RunsDir: filepath.Join(root, "runs"), RunID: "batch-1", DatasetPath: "../../dataset_cli_spec.jsonl", TracesDir: filepath.Join(root, "source"), OnlyIDs: "hp-09,nc-01", Concurrency: 2, SkillName: "ccnu-kb-cli", SkipJudge: true}
 }
 
 func readResults(t *testing.T, dir string) []EvalResult {

@@ -13,8 +13,8 @@ func TestDatasetLoadsAndValidatesStructuredSchema(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadDataset failed: %v", err)
 	}
-	if len(cases) != 20 {
-		t.Fatalf("expected 20 cases, got %d", len(cases))
+	if len(cases) != 44 {
+		t.Fatalf("expected 44 cases, got %d", len(cases))
 	}
 
 	counts := map[string]int{}
@@ -39,11 +39,14 @@ func TestDatasetLoadsAndValidatesStructuredSchema(t *testing.T) {
 			}
 		}
 	}
-	if counts["happy_path"] != 10 || counts["edge_case"] != 5 || counts["negative_case"] != 5 {
+	if counts["happy_path"] != 24 || counts["edge_case"] != 12 || counts["negative_case"] != 8 {
 		t.Fatalf("unexpected category counts: %+v", counts)
 	}
-	if judgeCount != 15 {
-		t.Fatalf("expected 15 use_judge=true cases, got %d", judgeCount)
+	if judgeCount != 36 {
+		t.Fatalf("expected 36 use_judge=true cases, got %d", judgeCount)
+	}
+	if _, err := loadDataset("../../dataset_cli_spec.jsonl"); err != nil {
+		t.Fatalf("loadDataset(dataset_cli_spec.jsonl) failed: %v", err)
 	}
 }
 

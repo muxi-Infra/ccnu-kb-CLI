@@ -171,7 +171,7 @@ func TestResolveJudgeEnvFallback(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "secret-openai-key")
 	t.Setenv("OPENAI_MODEL", "fallback-model")
 
-	cfg := Config{JudgeRunner: "openai", DatasetPath: "../../dataset.jsonl"}
+	cfg := Config{JudgeRunner: "openai", DatasetPath: "../../dataset_cli_spec.jsonl"}
 	info, err := ResolveJudgeConfig(&cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -190,7 +190,7 @@ func TestResolveJudgeEnvFallback(t *testing.T) {
 	t.Setenv("JUDGE_BASE_URL", "https://judge.example/v1")
 	t.Setenv("JUDGE_API_KEY", "secret-judge-key")
 	t.Setenv("JUDGE_MODEL", "judge-model")
-	cfg2 := Config{JudgeRunner: "auto", DatasetPath: "../../dataset.jsonl"}
+	cfg2 := Config{JudgeRunner: "auto", DatasetPath: "../../dataset_cli_spec.jsonl"}
 	info2, err := ResolveJudgeConfig(&cfg2)
 	if err != nil {
 		t.Fatal(err)
@@ -254,7 +254,7 @@ func TestTwoLayerBatchWithMockOpenAIJudge(t *testing.T) {
 		Runner:          "replay",
 		RunsDir:         filepath.Join(root, "runs"),
 		RunID:           "judge-test",
-		DatasetPath:     "../../dataset.jsonl",
+		DatasetPath:     "../../dataset_cli_spec.jsonl",
 		TracesDir:       tracesDir,
 		OnlyIDs:         "hp-09,ec-01,nc-01",
 		Concurrency:     1,

@@ -6,7 +6,7 @@ import (
 
 func loadCaseByID(t *testing.T, id string) TestCase {
 	t.Helper()
-	cases, err := loadDataset("../../dataset.jsonl")
+	cases, err := loadDataset("../../dataset_cli_spec.jsonl")
 	if err != nil {
 		t.Fatal(err)
 	}
