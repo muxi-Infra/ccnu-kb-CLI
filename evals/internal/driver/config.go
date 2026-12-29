@@ -21,6 +21,11 @@ type Config struct {
 	Append              int
 	RetryFailed         bool
 	Compare             string
+	ExportLog           string
+	CompareBase         string
+	LogFile             string
+	LogDetailsDir       string
+	HistoryFile         string
 	SkillVersion        string
 	ReplayRound         int
 	ReplayAttempt       int

@@ -23,6 +23,9 @@ func Run(ctx context.Context, cfg Config) error {
 	if cfg.Compare != "" {
 		return compareRuns(cfg)
 	}
+	if cfg.ExportLog != "" {
+		return exportIterationLog(cfg)
+	}
 	cases, err := cfg.prepare()
 	if err != nil {
 		return err
@@ -130,33 +133,58 @@ func saveTraceFile(dir, id string, trace Trace) error {
 }
 
 func (cfg Config) validateExport() error {
-	if cfg.OutputPath == "" {
-		return nil
-	}
 	root := cfg.RunsDir
 	if root == "" {
-		root = filepath.Join(filepath.Dir(cfg.DatasetPath), "runs")
-		if cfg.Compare != "" {
+		if cfg.Compare != "" || cfg.ExportLog != "" {
 			root = filepath.Join("evals", "runs")
+		} else {
+			root = filepath.Join(filepath.Dir(cfg.DatasetPath), "runs")
 		}
 	}
-	root, err := filepath.Abs(root)
+	absRoot, err := filepath.Abs(root)
 	if err != nil {
 		return err
 	}
-	path, err := filepath.Abs(cfg.OutputPath)
-	if err != nil {
-		return err
+	targets := []struct {
+		flag string
+		path string
+	}{
+		{"--output", cfg.OutputPath},
+		{"--log-file", cfg.LogFile},
+		{"--history-file", cfg.HistoryFile},
 	}
-	rel, err := filepath.Rel(root, path)
-	if err == nil && filepath.IsLocal(rel) && filepath.Dir(rel) != "." {
-		switch strings.ToLower(filepath.Base(rel)) {
-		case "results.jsonl", "summary.json", "config.json", "plan.json", ".lock":
-			return fmt.Errorf("--output would overwrite batch metadata: %s", path)
+	if cfg.ExportLog != "" {
+		detailsDir := strings.TrimSpace(cfg.LogDetailsDir)
+		flagName := "--log-details-dir"
+		if detailsDir == "" && cfg.LogFile != "" {
+			detailsDir = filepath.Join(filepath.Dir(cfg.LogFile), defaultDetailsDirName)
+			flagName = "--log-file"
 		}
-		components := strings.Split(filepath.ToSlash(rel), "/")
-		if strings.EqualFold(components[1], "traces") {
-			return fmt.Errorf("--output would overwrite a batch trace: %s", path)
+		if detailsDir != "" {
+			targets = append(targets, struct {
+				flag string
+				path string
+			}{flagName, filepath.Join(detailsDir, strings.TrimSpace(cfg.ExportLog)+".md")})
+		}
+	}
+	for _, target := range targets {
+		if target.path == "" {
+			continue
+		}
+		path, err := filepath.Abs(target.path)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(absRoot, path)
+		if err == nil && filepath.IsLocal(rel) && filepath.Dir(rel) != "." {
+			switch strings.ToLower(filepath.Base(rel)) {
+			case "results.jsonl", "summary.json", "config.json", "plan.json", ".lock":
+				return fmt.Errorf("%s would overwrite batch metadata: %s", target.flag, path)
+			}
+			components := strings.Split(filepath.ToSlash(rel), "/")
+			if len(components) > 1 && strings.EqualFold(components[1], "traces") {
+				return fmt.Errorf("%s would overwrite a batch trace: %s", target.flag, path)
+			}
 		}
 	}
 	return nil

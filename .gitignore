@@ -20,3 +20,6 @@ evals/review.html
 evals/logs/
 evals/traces/
 evals/runs/
+evals/ITERATION_LOG.md
+evals/history.jsonl
+evals/iterations/
