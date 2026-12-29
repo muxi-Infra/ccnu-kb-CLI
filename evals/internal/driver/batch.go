@@ -145,14 +145,29 @@ func (cfg Config) validateExport() error {
 	if err != nil {
 		return err
 	}
-	for _, target := range []struct {
+	targets := []struct {
 		flag string
 		path string
 	}{
 		{"--output", cfg.OutputPath},
 		{"--log-file", cfg.LogFile},
 		{"--history-file", cfg.HistoryFile},
-	} {
+	}
+	if cfg.ExportLog != "" {
+		detailsDir := strings.TrimSpace(cfg.LogDetailsDir)
+		flagName := "--log-details-dir"
+		if detailsDir == "" && cfg.LogFile != "" {
+			detailsDir = filepath.Join(filepath.Dir(cfg.LogFile), defaultDetailsDirName)
+			flagName = "--log-file"
+		}
+		if detailsDir != "" {
+			targets = append(targets, struct {
+				flag string
+				path string
+			}{flagName, filepath.Join(detailsDir, strings.TrimSpace(cfg.ExportLog)+".md")})
+		}
+	}
+	for _, target := range targets {
 		if target.path == "" {
 			continue
 		}

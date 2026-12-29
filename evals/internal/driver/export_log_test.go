@@ -158,21 +158,37 @@ func TestExportIterationLogAndHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	md := string(mdRaw)
-	idxNew := strings.Index(md, "| `20261226-v2` |")
-	idxBase := strings.Index(md, "| `20261225-base` |")
+	idxNew := strings.Index(md, "| [`20261226-v2`](iterations/20261226-v2.md) |")
+	idxBase := strings.Index(md, "| [`20261225-base`](iterations/20261225-base.md) |")
 	if idxNew < 0 || idxBase < 0 || idxNew > idxBase {
-		t.Fatalf("expected newest run prepended in dashboard:\n%s", md)
+		t.Fatalf("expected newest run prepended with relative link in dashboard:\n%s", md)
 	}
-	secNew := strings.Index(md, "## [2026-12-26] v1.1")
-	secBase := strings.Index(md, "## [2026-12-25] v1.0")
-	if secNew < 0 || secBase < 0 || secNew > secBase {
-		t.Fatalf("expected newest section prepended in details:\n%s", md)
+	if strings.Contains(md, "## 1. 运行元信息") || strings.Contains(md, "### 1. 运行元信息") {
+		t.Fatalf("dashboard log should not inline detailed sections:\n%s", md)
 	}
-	if !strings.Contains(md, "100.0% (+50.0 pp)") || !strings.Contains(md, "`hp-09`") {
-		t.Fatalf("missing delta or failed case in markdown:\n%s", md)
+	if !strings.Contains(md, "100.0% (+50.0 pp)") {
+		t.Fatalf("missing delta in dashboard:\n%s", md)
 	}
-	if !strings.Contains(md, "| `hp-09` | `failed` / `trigger_miss` | 0 | 0.0s | 0.0s | 待确认 (Skill 提示词) | 待填写 |") {
-		t.Fatalf("expected clean placeholder in attribution table:\n%s", md)
+
+	// Verify per-run detail files were created under <log-dir>/iterations/<run-id>.md.
+	baseDetailRaw, err := os.ReadFile(filepath.Join(root, "iterations", "20261225-base.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseDetail := string(baseDetailRaw)
+	if !strings.Contains(baseDetail, "# [2026-12-25] v1.0") || !strings.Contains(baseDetail, "[← 返回总览看板](../ITERATION_LOG.md)") {
+		t.Fatalf("unexpected base detail header/backlink:\n%s", baseDetail)
+	}
+	if !strings.Contains(baseDetail, "| `hp-09` | `failed` / `trigger_miss` | 0 | 0.0s | 0.0s | 待确认 (Skill 提示词) | 待填写 |") {
+		t.Fatalf("expected clean placeholder in attribution table:\n%s", baseDetail)
+	}
+	v2DetailRaw, err := os.ReadFile(filepath.Join(root, "iterations", "20261226-v2.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2Detail := string(v2DetailRaw)
+	if !strings.Contains(v2Detail, "# [2026-12-26] v1.1") || !strings.Contains(v2Detail, "+50.0 pp") {
+		t.Fatalf("unexpected v2 detail content:\n%s", v2Detail)
 	}
 
 	var entries []HistoryEntry
@@ -189,17 +205,24 @@ func TestExportIterationLogAndHistory(t *testing.T) {
 		t.Fatalf("unexpected delta/CLI metrics in history entry: %+v", entries[1])
 	}
 
-	// 3. Reject duplicate export without modifying files.
-	if err := Run(t.Context(), Config{RunsDir: cfg.RunsDir, ExportLog: "20261226-v2", LogFile: logPath}); err == nil || !strings.Contains(err.Error(), "already recorded") {
-		t.Fatalf("expected duplicate log error, got %v", err)
+	// 3. Reject duplicate export without modifying files (detail file, dashboard, and history checks).
+	if err := Run(t.Context(), Config{RunsDir: cfg.RunsDir, ExportLog: "20261226-v2", LogFile: logPath}); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("expected duplicate detail log error, got %v", err)
+	}
+	if err := Run(t.Context(), Config{RunsDir: cfg.RunsDir, ExportLog: "20261226-v2", LogFile: logPath, LogDetailsDir: filepath.Join(root, "alt-details")}); err == nil || !strings.Contains(err.Error(), "already recorded") {
+		t.Fatalf("expected duplicate dashboard error, got %v", err)
 	}
 	if err := Run(t.Context(), Config{RunsDir: cfg.RunsDir, ExportLog: "20261226-v2", HistoryFile: histPath}); err == nil || !strings.Contains(err.Error(), "already recorded") {
 		t.Fatalf("expected duplicate history error, got %v", err)
 	}
 
-	// 4. Reject overwriting batch metadata via --log-file or --history-file.
+	// 4. Reject overwriting batch metadata or traces via --log-file or --log-details-dir.
 	protectedSummary := filepath.Join(cfg.RunsDir, "20261225-base", "summary.json")
 	if err := Run(t.Context(), Config{RunsDir: cfg.RunsDir, ExportLog: "20261225-base", LogFile: protectedSummary}); err == nil || !strings.Contains(err.Error(), "--log-file would overwrite") {
 		t.Fatalf("expected overwrite protection for --log-file, got %v", err)
+	}
+	protectedTraces := filepath.Join(cfg.RunsDir, "20261225-base", "traces")
+	if err := Run(t.Context(), Config{RunsDir: cfg.RunsDir, ExportLog: "20261225-base", LogDetailsDir: protectedTraces}); err == nil || !strings.Contains(err.Error(), "--log-details-dir would overwrite") {
+		t.Fatalf("expected overwrite protection for --log-details-dir, got %v", err)
 	}
 }

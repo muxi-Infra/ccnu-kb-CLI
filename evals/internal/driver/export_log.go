@@ -17,11 +17,11 @@ import (
 )
 
 const (
-	dashboardTableHeader = "| 日期 | Run ID | Skill 版本 (`sha`) | 模型 / Runner | 后端 | 轮数 | 首次通过率 (`Δ`) | Trigger | CLI | Judge | CLI 调用 (`均/总`) | Agent 均耗 | 总均耗 | 基建错误 | 结论 |"
-	dashboardTableSep    = "|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|"
-	entriesMarker        = "<!-- ITERATION_ENTRIES_START -->"
-	highCallThreshold    = 8
-	highAgentMsThreshold = int64(60000)
+	dashboardTableHeader  = "| 日期 | Run ID | Skill 版本 (`sha`) | 模型 / Runner | 后端 | 轮数 | 首次通过率 (`Δ`) | Trigger | CLI | Judge | CLI 调用 (`均/总`) | Agent 均耗 | 总均耗 | 基建错误 | 结论 |"
+	dashboardTableSep     = "|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|"
+	defaultDetailsDirName = "iterations"
+	highCallThreshold     = 8
+	highAgentMsThreshold  = int64(60000)
 )
 
 // HistoryEntry mirrors one compact JSONL line in evals/history.jsonl.
@@ -154,11 +154,29 @@ func exportIterationLog(cfg Config) error {
 	}
 
 	skillVer := firstNonEmpty(target.summary.SkillVersion, target.manifest.SkillVersion, strings.TrimSpace(cfg.SkillVersion), "unversioned")
-	dashRow := buildDashboardRow(target, base, skillVer)
-	detailSec := buildDetailedSection(target, base, skillVer)
+
+	detailsDir := strings.TrimSpace(cfg.LogDetailsDir)
+	if detailsDir == "" && cfg.LogFile != "" {
+		detailsDir = filepath.Join(filepath.Dir(cfg.LogFile), defaultDetailsDirName)
+	}
+	var detailPath, detailLink, backLink string
+	if detailsDir != "" {
+		detailPath = filepath.Join(detailsDir, target.summary.RunID+".md")
+		if cfg.LogFile != "" {
+			if rel, err := filepath.Rel(filepath.Dir(cfg.LogFile), detailPath); err == nil {
+				detailLink = filepath.ToSlash(rel)
+			}
+			if rel, err := filepath.Rel(filepath.Dir(detailPath), cfg.LogFile); err == nil {
+				backLink = filepath.ToSlash(rel)
+			}
+		}
+	}
+
+	dashRow := buildDashboardRow(target, base, skillVer, detailLink)
+	detailDoc := buildDetailedDocument(target, base, skillVer, backLink)
 	histEntry := buildHistoryEntry(target, base, skillVer)
 
-	// Pre-validate target files before writing anything so partial updates never happen.
+	// Pre-validate all target files before writing anything so partial updates never happen.
 	var existingHistory []HistoryEntry
 	if cfg.HistoryFile != "" {
 		err := evalrun.ReadJournal(cfg.HistoryFile, func(e HistoryEntry) error {
@@ -173,18 +191,34 @@ func exportIterationLog(cfg Config) error {
 		}
 	}
 
+	if detailPath != "" {
+		if _, err := os.Stat(detailPath); err == nil {
+			return fmt.Errorf("detail log already exists: %s", detailPath)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+
 	var updatedLog []byte
 	if cfg.LogFile != "" {
-		updatedLog, err = prepareUpdatedLogFile(cfg.LogFile, target.summary.RunID, dashRow, detailSec)
+		updatedLog, err = prepareUpdatedLogFile(cfg.LogFile, target.summary.RunID, dashRow)
 		if err != nil {
 			return err
 		}
 	}
 
-	snippet := fmt.Sprintf("<!-- 看板行 -->\n%s\n\n%s\n", dashRow, detailSec)
+	snippet := fmt.Sprintf("<!-- 看板行 -->\n%s\n\n%s\n", dashRow, detailDoc)
 	if cfg.OutputPath != "" {
 		if err := evalrun.Atomic(cfg.OutputPath, func(w io.Writer) error {
 			_, err := io.WriteString(w, snippet)
+			return err
+		}); err != nil {
+			return err
+		}
+	}
+	if detailPath != "" {
+		if err := evalrun.Atomic(detailPath, func(w io.Writer) error {
+			_, err := io.WriteString(w, detailDoc+"\n")
 			return err
 		}); err != nil {
 			return err
@@ -213,32 +247,27 @@ func exportIterationLog(cfg Config) error {
 			return err
 		}
 	}
-	if cfg.LogFile == "" && cfg.OutputPath == "" {
+	if cfg.LogFile == "" && detailPath == "" && cfg.OutputPath == "" {
 		fmt.Print(snippet)
 	}
 	return nil
 }
 
-func prepareUpdatedLogFile(path, runID, dashRow, detailSec string) ([]byte, error) {
+func prepareUpdatedLogFile(path, runID, dashRow string) ([]byte, error) {
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		doc := fmt.Sprintf(`# Skill 迭代与评测日志（ccnu-kb-cli）
 
-本文件记录 `+"`skills/ccnu-kb-cli/SKILL.md`"+` 的迭代演进与双层自动化评测结果（纳入 Git 版本管理；原始 Trace 与逐条结果保存在本地 `+"`evals/runs/<run-id>/`"+`）。
+本文件维护 `+"`skills/ccnu-kb-cli/SKILL.md`"+` 的迭代与双层评测**总览看板**；每次测试的完整归因明细按批次独立存放在同目录 `+"`%s/<run-id>.md`"+`（均纳入 Git 版本管理，原始 Trace 与逐条结果保留在本地 `+"`evals/runs/<run-id>/`"+`）。
 
-> 导出新批次骨架：`+"`go run ./evals --export-log <run-id> [--compare-base <base-id>] --log-file evals/ITERATION_LOG.md --history-file evals/history.jsonl`"+`
+> 导出新批次记录：`+"`go run ./evals --export-log <run-id> [--compare-base <base-id>] --log-file evals/ITERATION_LOG.md --history-file evals/history.jsonl`"+`
 
 ## 总览看板
 
 %s
 %s
 %s
-
-## 迭代与测试明细
-
-%s
-%s
-`, dashboardTableHeader, dashboardTableSep, dashRow, entriesMarker, detailSec)
+`, defaultDetailsDirName, dashboardTableHeader, dashboardTableSep, dashRow)
 		return []byte(doc), nil
 	}
 	if err != nil {
@@ -246,32 +275,16 @@ func prepareUpdatedLogFile(path, runID, dashRow, detailSec string) ([]byte, erro
 	}
 	content := strings.ReplaceAll(string(raw), "\r\n", "\n")
 	runToken := "`" + runID + "`"
-	if strings.Contains(content, "| "+runToken+" |") || strings.Contains(content, "**Run ID**："+runToken) {
+	if strings.Contains(content, "| "+runToken+" |") || strings.Contains(content, "| ["+runToken+"](") || strings.Contains(content, "**Run ID**："+runToken) {
 		return nil, fmt.Errorf("run %q is already recorded in %s", runID, path)
 	}
 
-	// 1. Insert dashboard row right below the dashboard table separator.
+	// Insert dashboard row right below the dashboard table separator.
 	if idx := strings.Index(content, dashboardTableSep); idx >= 0 {
 		insertAt := idx + len(dashboardTableSep)
 		content = content[:insertAt] + "\n" + dashRow + content[insertAt:]
 	} else {
 		return nil, fmt.Errorf("%s is missing the expected dashboard table separator", path)
-	}
-
-	// 2. Insert detailed section right after entriesMarker (or "## 迭代与测试明细").
-	if idx := strings.Index(content, entriesMarker); idx >= 0 {
-		insertAt := idx + len(entriesMarker)
-		content = content[:insertAt] + "\n" + detailSec + "\n" + strings.TrimLeft(content[insertAt:], "\n")
-	} else if idx := strings.Index(content, "## 迭代与测试明细"); idx >= 0 {
-		lineEnd := strings.IndexByte(content[idx:], '\n')
-		if lineEnd < 0 {
-			content = content + "\n\n" + detailSec + "\n"
-		} else {
-			insertAt := idx + lineEnd
-			content = content[:insertAt] + "\n\n" + detailSec + "\n" + strings.TrimLeft(content[insertAt:], "\n")
-		}
-	} else {
-		content = strings.TrimRight(content, "\n") + "\n\n" + detailSec + "\n"
 	}
 	return []byte(content), nil
 }
@@ -335,7 +348,7 @@ func buildHistoryEntry(target loadedBatch, base *loadedBatch, skillVer string) H
 	}
 }
 
-func buildDashboardRow(target loadedBatch, base *loadedBatch, skillVer string) string {
+func buildDashboardRow(target loadedBatch, base *loadedBatch, skillVer, detailLink string) string {
 	s := target.summary
 	m := target.manifest
 	skillSha := shortHash(firstNonEmpty(s.Skill, m.Skill), 12)
@@ -358,9 +371,13 @@ func buildDashboardRow(target loadedBatch, base *loadedBatch, skillVer string) s
 	if s.JudgePassed+s.JudgeFailed == 0 {
 		judgeCell = "SKIP"
 	}
-	return fmt.Sprintf("| %s | `%s` | %s | `%s` / `%s` | %s | %d | %s | %.1f%% | %.1f%% | %s | %.1f / %d | %s | %s | %.1f%% | 待填写 |",
+	runCell := fmt.Sprintf("`%s`", s.RunID)
+	if detailLink != "" {
+		runCell = fmt.Sprintf("[`%s`](%s)", s.RunID, detailLink)
+	}
+	return fmt.Sprintf("| %s | %s | %s | `%s` / `%s` | %s | %d | %s | %.1f%% | %.1f%% | %s | %.1f / %d | %s | %s | %.1f%% | 待填写 |",
 		target.date,
-		s.RunID,
+		runCell,
 		skillCell,
 		sanitizeCell(modelLabel),
 		sanitizeCell(s.Runner),
@@ -378,7 +395,7 @@ func buildDashboardRow(target loadedBatch, base *loadedBatch, skillVer string) s
 	)
 }
 
-func buildDetailedSection(target loadedBatch, base *loadedBatch, skillVer string) string {
+func buildDetailedDocument(target loadedBatch, base *loadedBatch, skillVer, backLink string) string {
 	s := target.summary
 	m := target.manifest
 	var b bytes.Buffer
@@ -403,9 +420,11 @@ func buildDetailedSection(target loadedBatch, base *loadedBatch, skillVer string
 			shortHash(m.JudgePrompt, 12))
 	}
 
-	fmt.Fprintf(&b, "---\n\n")
-	fmt.Fprintf(&b, "## [%s] %s — 待填写迭代主题\n\n", target.date, skillVer)
-	fmt.Fprintf(&b, "### 1. 运行元信息（对齐 `config.json`）\n")
+	fmt.Fprintf(&b, "# [%s] %s — 待填写迭代主题\n\n", target.date, skillVer)
+	if backLink != "" {
+		fmt.Fprintf(&b, "[← 返回总览看板](%s)\n\n", backLink)
+	}
+	fmt.Fprintf(&b, "## 1. 运行元信息（对齐 `config.json`）\n")
 	fmt.Fprintf(&b, "- **Run ID**：`%s`（对比基线：%s）\n", s.RunID, baseLabel)
 	fmt.Fprintf(&b, "- **Git Commit**：`%s`\n", shortHash(m.Commit, 7))
 	fmt.Fprintf(&b, "- **Skill**：`skills/%s/SKILL.md` | 版本 `%s` | SHA256 `%s`\n",
@@ -416,11 +435,11 @@ func buildDetailedSection(target loadedBatch, base *loadedBatch, skillVer string
 		s.Runner, firstNonEmpty(s.Model, "default"), backend, s.Rounds)
 	fmt.Fprintf(&b, "- **复现命令**：\n  ```powershell\n  %s\n  ```\n\n", buildReproCommand(s, m, skillVer))
 
-	fmt.Fprintf(&b, "### 2. Skill / 评测变更与假设\n")
+	fmt.Fprintf(&b, "## 2. Skill / 评测变更与假设\n")
 	fmt.Fprintf(&b, "- **改动点**：\n  1. 待填写（若为纯基线测试或仅切换模型，注明“Skill 无变更”）。\n")
 	fmt.Fprintf(&b, "- **预期目标**：待填写。\n\n")
 
-	fmt.Fprintf(&b, "### 3. 双层质量与效率指标快照（对齐 `summary.json`）\n")
+	fmt.Fprintf(&b, "## 3. 双层质量与效率指标快照（对齐 `summary.json`）\n")
 	fmt.Fprintf(&b, "| 维度 | 指标 | 本次结果 | 对比基线 (`Δ`) | 说明 |\n")
 	fmt.Fprintf(&b, "|---|---|---:|---:|---|\n")
 	fmt.Fprintf(&b, "| 总体质量 | 首次通过率 (`first_attempt_pass_rate`) | %.1f%% | %s | `passed=%d, failed=%d, timeout=%d, error=%d` |\n",
@@ -468,12 +487,12 @@ func buildDetailedSection(target loadedBatch, base *loadedBatch, skillVer string
 
 	fmt.Fprintf(&b, "**失败类型分布（`first_failure_types`）**：%s\n\n", formatFailureTypes(s.Failures))
 
-	fmt.Fprintf(&b, "### 4. 失败及高消耗用例归因\n")
+	fmt.Fprintf(&b, "## 4. 失败及高消耗用例归因\n")
 	fmt.Fprintf(&b, "> **归因四分法**：`Skill 提示词` | `模型能力/波动` | `评测集/判分器` | `环境/后端`\n\n")
 	writeNotableCasesTable(&b, target.firsts, s)
 	fmt.Fprintf(&b, "\n")
 
-	fmt.Fprintf(&b, "### 5. 结论与下一步\n")
+	fmt.Fprintf(&b, "## 5. 结论与下一步\n")
 	fmt.Fprintf(&b, "- **决策**：`待填写（Adopt 设为新基线 / Iterate 继续迭代 / Rollback 回退 / Invalid 环境异常作废）`\n")
 	fmt.Fprintf(&b, "- **下一步 TODO**：\n  - [ ] 待填写\n")
 

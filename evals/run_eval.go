@@ -49,7 +49,8 @@ func parseFlags(fs *flag.FlagSet, args []string) (driver.Config, error) {
 	fs.StringVar(&cfg.Compare, "compare", "", "Compare completed run IDs (comma-separated), optionally export JSON with --output")
 	fs.StringVar(&cfg.ExportLog, "export-log", "", "Export Markdown iteration log entry for a completed run ID")
 	fs.StringVar(&cfg.CompareBase, "compare-base", "", "Optional baseline run ID to compute deltas for --export-log")
-	fs.StringVar(&cfg.LogFile, "log-file", "", "Optional Markdown iteration log file (e.g. evals/ITERATION_LOG.md) to create or prepend")
+	fs.StringVar(&cfg.LogFile, "log-file", "", "Optional Markdown iteration log dashboard file (e.g. evals/ITERATION_LOG.md) to create or prepend")
+	fs.StringVar(&cfg.LogDetailsDir, "log-details-dir", "", "Optional directory for per-run Markdown detail files (defaults to <dir-of-log-file>/iterations)")
 	fs.StringVar(&cfg.HistoryFile, "history-file", "", "Optional JSONL history index file (e.g. evals/history.jsonl) to append")
 	fs.IntVar(&cfg.ReplayRound, "replay-round", 1, "Round to read from a replay source")
 	fs.IntVar(&cfg.ReplayAttempt, "replay-attempt", 0, "Attempt to replay (0 selects the latest)")
@@ -106,7 +107,7 @@ func parseFlags(fs *flag.FlagSet, args []string) (driver.Config, error) {
 	if wasSet(fs, "export-log") && strings.TrimSpace(cfg.ExportLog) == "" {
 		return cfg, fmt.Errorf("--export-log requires a run ID")
 	}
-	for _, dep := range []string{"compare-base", "log-file", "history-file"} {
+	for _, dep := range []string{"compare-base", "log-file", "log-details-dir", "history-file"} {
 		if wasSet(fs, dep) && strings.TrimSpace(cfg.ExportLog) == "" {
 			return cfg, fmt.Errorf("--%s requires --export-log", dep)
 		}
@@ -133,7 +134,7 @@ func parseFlags(fs *flag.FlagSet, args []string) (driver.Config, error) {
 		var conflict string
 		fs.Visit(func(f *flag.Flag) {
 			switch f.Name {
-			case "export-log", "compare-base", "runs-dir", "output", "log-file", "history-file", "skill-version":
+			case "export-log", "compare-base", "runs-dir", "output", "log-file", "log-details-dir", "history-file", "skill-version":
 			default:
 				conflict = f.Name
 			}

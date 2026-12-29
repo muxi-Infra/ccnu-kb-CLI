@@ -24,6 +24,7 @@ type Config struct {
 	ExportLog           string
 	CompareBase         string
 	LogFile             string
+	LogDetailsDir       string
 	HistoryFile         string
 	SkillVersion        string
 	ReplayRound         int
