@@ -4,7 +4,7 @@
 
 - `evals/dataset.jsonl`：20 条合成评测用例（10 条 `happy_path`、5 条 `edge_case`、5 条 `negative_case`），包含 `id`、`category`、`input`、`should_trigger`、`expected_cli`（结构化命令与参数预期）、`use_judge`、`grading_criteria` 字段。
 - `evals/judge_prompt.md`：第二层 LLM-as-a-Judge 二元（`PASS`/`FAIL`）忠实度与质量裁判提示词模板。
-- `evals/ITERATION_LOG.md` 与 `evals/history.jsonl`：纳入版本管理的 Skill 迭代与测试主日志（Markdown 看板与归因明细）及机读指标索引（JSONL）。
+- `evals/ITERATION_LOG.md`、`evals/iterations/<run-id>.md` 与 `evals/history.jsonl`：纳入版本管理的 Skill 迭代总览看板、单次测试归因明细文件及机读指标索引（JSONL）。
 - `evals/run_eval.go`：命令行入口。可以用 `go run ./evals` 或 `go run ./evals/run_eval.go` 启动，两个入口接受相同参数。用 `go test -v ./evals/...` 运行全部离线评测测试。
 
 > 以下命令均在仓库根目录执行。
@@ -45,9 +45,10 @@ go run ./evals/run_eval.go --runner replay --traces-dir evals/runs/smoke-01/trac
 | `--retry-failed` | `false` | 重试每轮最新未通过的用例 |
 | `--skill-version` | 空 | 便于识别的 Skill 版本标签（`--export-log` 时可为未标注旧批次补充显示标签） |
 | `--compare` | 空 | 逗号分隔的两个及以上批次 ID，可搭配 `--runs-dir` 和 `--output` |
-| `--export-log` | 空 | 导出已完成批次的迭代日志 Markdown 骨架，可搭配 `--compare-base`、`--log-file`、`--history-file`、`--output` |
+| `--export-log` | 空 | 导出已完成批次的迭代日志看板行与单次明细 Markdown，可搭配 `--compare-base`、`--log-file`、`--log-details-dir`、`--history-file`、`--output` |
 | `--compare-base` | 空 | `--export-log` 的对比基线批次 ID（自动计算通过率、CLI 调用与耗时差值） |
-| `--log-file` | 空 | `--export-log` 自动创建或前置写入的 Markdown 主日志路径（如 `evals/ITERATION_LOG.md`） |
+| `--log-file` | 空 | `--export-log` 自动创建或前置写入的总览看板路径（如 `evals/ITERATION_LOG.md`），同时在同级 `iterations/` 目录生成 `<run-id>.md` 明细 |
+| `--log-details-dir` | 空 | 可选覆盖 `--export-log` 生成单次测试明细文件的目录（默认 `<log-file 所在目录>/iterations`） |
 | `--history-file` | 空 | `--export-log` 自动追加的 JSONL 历史索引路径（如 `evals/history.jsonl`） |
 | `--output` | `evals/results.jsonl` | 评测模式下默认导出全部尝试的 JSONL；`--compare` 与 `--export-log` 模式下默认为空（指定时导出比较 JSON 或 Markdown 片段） |
 | `--replay-round` | `1` | 回放来源的轮次 |
@@ -123,7 +124,7 @@ go run ./evals --compare base,model-b,skill-b --output comparison.json
 
 ## 测试与 Skill 迭代日志
 
-`evals/runs/` 属于本地大体积运行产物（已在 `.gitignore` 忽略）。每次完成有效测试或 `SKILL.md` 迭代后，建议通过 `--export-log` 将指标与失败/高消耗用例表同步至版本库中的 `evals/ITERATION_LOG.md` 与 `evals/history.jsonl`：
+`evals/runs/` 属于本地大体积运行产物（已在 `.gitignore` 忽略）。每次完成有效测试或 `SKILL.md` 迭代后，建议通过 `--export-log` 将指标与明细同步至版本库中的 `evals/ITERATION_LOG.md`（总览看板）、`evals/iterations/<run-id>.md`（单次测试归因明细）与 `evals/history.jsonl`：
 
 - **命名约定**：
   - `--skill-version`：使用语义化迭代标签，如 `v1.0-baseline`、`v1.1-negative-guard`。
@@ -133,14 +134,14 @@ go run ./evals --compare base,model-b,skill-b --output comparison.json
 # 1. 仅在终端预览导出的看板行与 5 段式迭代记录骨架
 go run ./evals --export-log 20261226-v1.1-helium-live --compare-base 20261225-081551.426231000-agy
 
-# 2. 自动将新批次前置写入 evals/ITERATION_LOG.md 并追加一行至 evals/history.jsonl（内置同 run-id 防重校验）
+# 2. 自动前置写入看板行至 evals/ITERATION_LOG.md、在 evals/iterations/<run-id>.md 生成单次明细，并追加一行至 evals/history.jsonl（内置防重校验）
 go run ./evals --export-log 20261226-v1.1-helium-live `
   --compare-base 20261225-081551.426231000-agy `
   --log-file evals/ITERATION_LOG.md `
   --history-file evals/history.jsonl
 ```
 
-导出完成后，打开 `evals/ITERATION_LOG.md` 补全「2. Skill / 评测变更与假设」「4. 失败及高消耗用例归因」与「5. 结论与下一步」并随代码一同提交 Git。
+导出完成后，打开对应的 `evals/iterations/<run-id>.md` 补全「2. Skill / 评测变更与假设」「4. 失败及高消耗用例归因」与「5. 结论与下一步」，并同步更新 `evals/ITERATION_LOG.md` 看板中的结论列后提交 Git。
 
 ## 排查低通过率
 
