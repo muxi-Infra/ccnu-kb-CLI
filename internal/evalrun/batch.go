@@ -11,9 +11,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
+
+var nowFunc = time.Now
 
 func Digest(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
 
@@ -50,15 +53,12 @@ func OpenBatch(root, id string, resume bool, manifest Manifest) (string, error) 
 	if id == "" && resume {
 		return "", errors.New("--resume requires --run-id")
 	}
-	if id == "" {
-		id = time.Now().UTC().Format("20060102-150405.000000000") + "-" + manifest.Runner
-	}
-	if !ValidID(id) {
-		return "", fmt.Errorf("invalid run id %q", id)
-	}
-	dir := filepath.Join(root, id)
-	config := filepath.Join(dir, "config.json")
 	if resume {
+		if !ValidID(id) {
+			return "", fmt.Errorf("invalid run id %q", id)
+		}
+		dir := filepath.Join(root, id)
+		config := filepath.Join(dir, "config.json")
 		raw, err := os.ReadFile(config)
 		if err != nil {
 			return "", fmt.Errorf("resume: %w", err)
@@ -72,18 +72,98 @@ func OpenBatch(root, id string, resume bool, manifest Manifest) (string, error) 
 		if !bytes.Equal(a, b) {
 			return "", errors.New("resume configuration mismatch: verify dataset, cases, skill, runner, source and options")
 		}
-	} else {
-		if err := os.MkdirAll(root, 0700); err != nil {
+		return dir, nil
+	}
+
+	if err := os.MkdirAll(root, 0700); err != nil {
+		return "", err
+	}
+
+	var dir string
+	if id == "" {
+		var err error
+		dir, err = createSequentialBatchDir(root, manifest.Runner)
+		if err != nil {
 			return "", err
 		}
+	} else {
+		if !ValidID(id) {
+			return "", fmt.Errorf("invalid run id %q", id)
+		}
+		dir = filepath.Join(root, id)
 		if err := os.Mkdir(dir, 0700); err != nil {
 			return "", fmt.Errorf("create batch (use --resume for an existing run): %w", err)
 		}
-		if err := WriteJSON(config, manifest); err != nil {
-			return "", err
-		}
+	}
+	if err := WriteJSON(filepath.Join(dir, "config.json"), manifest); err != nil {
+		return "", err
 	}
 	return dir, nil
+}
+
+// createSequentialBatchDir allocates the next daily sequence number across all
+// runners under root (format: YYYYMMDD-NN-<runner>) and atomically creates its
+// directory.
+func createSequentialBatchDir(root, runner string) (string, error) {
+	date := nowFunc().Format("20060102")
+	seq, err := nextDailySeq(root, date)
+	if err != nil {
+		return "", err
+	}
+	for {
+		id := fmt.Sprintf("%s-%02d-%s", date, seq, runner)
+		if !ValidID(id) {
+			return "", fmt.Errorf("invalid run id %q", id)
+		}
+		dir := filepath.Join(root, id)
+		err := os.Mkdir(dir, 0700)
+		if err == nil {
+			return dir, nil
+		}
+		if errors.Is(err, os.ErrExist) {
+			seq++
+			continue
+		}
+		return "", fmt.Errorf("create batch: %w", err)
+	}
+}
+
+func nextDailySeq(root, date string) (int, error) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return 0, err
+	}
+	prefix := date + "-"
+	maxSeq := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		rest := strings.TrimPrefix(name, prefix)
+		seqPart, _, _ := strings.Cut(rest, "-")
+		if seq, ok := parseDailySeq(seqPart); ok && seq > maxSeq {
+			maxSeq = seq
+		}
+	}
+	return maxSeq + 1, nil
+}
+
+func parseDailySeq(s string) (int, bool) {
+	// Keep 1..4 digit sequence numbers and ignore legacy HHMMSS(.nnnnnnnnn) timestamps.
+	if len(s) == 0 || len(s) > 4 {
+		return 0, false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	return n, true
 }
 
 func WriteJSON(path string, v any) error {

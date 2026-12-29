@@ -87,7 +87,7 @@ go run ./evals --runner codex --kb-base-url https://kb.example.org/api --only hp
 
 ## 批次、轮次和重试
 
-每个批次写入 `evals/runs/<run-id>/`，同一时间只允许一个写入进程。省略 `--run-id` 时使用 UTC 时间和 Runner 名。建议固定数据集、用例选择和后端环境，每次只更换模型或 Skill 中的一项，为每种组合新建批次。
+每个批次写入 `evals/runs/<run-id>/`，同一时间只允许一个写入进程。省略 `--run-id` 时按本地日期、当日统一递增序号和 Runner 名生成（如 `20261229-01-agy`）。建议固定数据集、用例选择和后端环境，每次只更换模型或 Skill 中的一项，为每种组合新建批次。
 
 | 操作 | 执行范围 | 对统计的影响 |
 |---|---|---|

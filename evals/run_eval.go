@@ -40,7 +40,7 @@ func parseFlags(fs *flag.FlagSet, args []string) (driver.Config, error) {
 	var idsAlias string
 	fs.StringVar(&cfg.DatasetPath, "dataset", filepath.Join("evals", "dataset.jsonl"), "Path to dataset JSONL file")
 	fs.StringVar(&cfg.RunsDir, "runs-dir", filepath.Join("evals", "runs"), "Batch archive root")
-	fs.StringVar(&cfg.RunID, "run-id", "", "Batch ID (default: timestamp and runner)")
+	fs.StringVar(&cfg.RunID, "run-id", "", "Batch ID (default: YYYYMMDD-NN-<runner>)")
 	fs.BoolVar(&cfg.Resume, "resume", false, "Resume --run-id, skipping completed assertions")
 	fs.IntVar(&cfg.Repeat, "repeat", 1, "Independent rounds for a new batch")
 	fs.IntVar(&cfg.Append, "append", 0, "Additional rounds for an existing --run-id")
