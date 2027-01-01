@@ -1,10 +1,12 @@
 ---
 name: ccnu-kb-cli
 description: >-
-  Use this skill whenever query public, read-only Central China Normal University (CCNU / 华中师范大学)
-  policies, notices, regulations, and campus guides via the `kbctl` CLI, or
-  troubleshoot `kbctl` commands (`search`, `record`, `info`, `health`, `ready`).
-  Do NOT use for personal/login-required account data , real-time info , or writing/deleting KB records.
+  Use this skill when querying public Central China Normal University (CCNU / 华中师范大学) policies, notices, regulations,
+  and campus guides using `kbctl`—a stateless, strictly read-only CLI supporting only `search`,
+  `record`, `info`, `health`, and `ready` (no write, ingest, update, or delete commands exist).
+  Also use when troubleshooting `kbctl` commands.
+  Do NOT load this skill for personal or login-required data, personal account actions, 
+  real-time information, or writing, updating, ingesting, or deleting knowledge base records.
 ---
 
 # CCNU Knowledge Base CLI (`kbctl`) Skill
@@ -32,7 +34,7 @@ description: >-
 ### 第一步：混合检索（`kbctl search`）
 同时结合**自然语言查询**与**关键词约束**缩小候选集：
 ```bash
-kbctl search "跨学院转专业怎么申请" --all 转专业 --any 报名,申请 --page-size 10
+kbctl search "跨学院转专业怎么申请" --all 转专业 --any 报名,申请 --page-size 5
 ```
 - 若追求校级权威文件，附加 `--authority-min 1`（`1`-`3`，`1` 最高）。
 - **校验约束**：必须至少提供位置参数 `[query]`（或 `-q`）与正向关键词（`--all` / `--any` / `--phrase`）中的一项；**仅传 `--exclude` 会触发退出码 `2`**。
