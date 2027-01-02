@@ -41,7 +41,10 @@ description: >-
 ```bash
 kbctl search "跨学院转专业怎么申请" --all 转专业 --any 报名,申请 --page-size 5
 ```
-- 若追求校级权威文件，附加 `--authority-min 1`（`1`-`3`，`1` 最高）。
+- **默认页大小**：CLI 默认 `--page-size 10`，但 **Agent 调用推荐显式传 `--page-size 5`** 以减少输出截断
+- **人群过滤**：若用户已明确适用人群（如 `本科生`/`研究生`），优先附加 `--audience` 过滤。
+- **权威度选择**：若追求校级权威文件，附加 `--authority-min 1`（`1`-`3`，`1` 最高）。
+- **重试预算**：无命中或超时时，同一检索方向最多微调 1–2 次关键词或换 1 个相关 `pool`；**避免穷举全部 `pool` 或连续拉高 `--timeout`（如 `30s`/`45s`/`60s`）**。
 - **校验约束**：必须至少提供位置参数 `[query]`（或 `-q`）与正向关键词（`--all` / `--any` / `--phrase`）中的一项；**仅传 `--exclude` 会触发退出码 `2`**。
 - **互斥约束**：
   - 位置参数 `[query]` 与 `-q/--query` 不能同时使用。
@@ -71,6 +74,7 @@ kbctl record DOC-004049c93f0b2308 --max-chars 4000 --offset-chars 0
 - `_cli.content_offset_chars`：当前起始偏移
 - `_cli.content_returned_chars`：本次返回字符数
 - `_cli.content_truncated`：若为 `true`，下一段将 `--offset-chars` 设为 `content_offset_chars + content_returned_chars` 继续读取。
+- 优先使用上述分段参数读取大文档/附件，避免反复用 `ConvertFrom-Json` / `python -c` 等临时脚本解析截断后的输出。
 
 ---
 
@@ -81,7 +85,7 @@ kbctl record DOC-004049c93f0b2308 --max-chars 4000 --offset-chars 0
 | `kbctl info` | 服务元信息 (`GET /`) | 查看 `version`、`app_mode`、`openapi` |
 | `kbctl health` | 存活探针 (`GET /v1/healthz`) | 检查进程是否存活 |
 | `kbctl ready` | 就绪探针 (`GET /v1/readyz`) | 检查 PG / ES / Qdrant / MinIO / 交付目录；未就绪时 `stdout` 输出各组件检查详情、`stderr` 静默并返回退出码 `3` |
-| `kbctl search [query]` | 混合检索 (`POST /v1/search`) | `-q/--query`, `--all`, `--any`, `--exclude`, `--phrase`, `--pool` (默认 `core`，可选 `core` / `academic` / `news_archive` / `publicity`), `--doc-type` (常见 `notice` / `policy` / `guide` / `publicity` / `seminar`), `--audience` (使用**中文**，如 `本科生` / `研究生`，勿传英文), `--authority-min` (`1`..`3`), `--page-size` (`1`..`50`, 默认 `10`), `--cursor`, `--input-json`, `--stdin` |
+| `kbctl search [query]` | 混合检索 (`POST /v1/search`) | `-q/--query`, `--all`, `--any`, `--exclude`, `--phrase`, `--pool` (默认 `core`，可选 `core` / `academic` / `news_archive` / `publicity`), `--doc-type` (常见 `notice` / `policy` / `guide` / `publicity` / `seminar`), `--audience` (使用**中文**，如 `本科生` / `研究生`，勿传英文), `--authority-min` (`1`..`3`), `--page-size` (`1`..`50`, CLI 默认 `10`，Agent 推荐传 `5`), `--cursor`, `--input-json`, `--stdin` |
 | `kbctl record <id...>` | 单条/批量读记录 (`GET /v1/records/{id}`) | `--meta-only`（与 `--max-chars`/`--offset-chars` 同传时以 `--meta-only` 为准）, `--max-chars` (`0` 不截断), `--offset-chars`, `--concurrency` (`1`..`10`, 默认 `4`), `--stdin`（按行读 ID，可与位置参数合并，且强制走批量输出结构） |
 
 > **过滤值注意**：服务端对未知的 `--pool` / `--doc-type` / `--audience` 不会报参数错误，而是静默返回空结果（退出码 `0`）；尤其 `--audience` 必须传中文名称（如 `本科生`）。
