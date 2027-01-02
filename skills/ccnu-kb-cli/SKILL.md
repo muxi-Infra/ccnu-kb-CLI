@@ -131,3 +131,15 @@ kbctl record DOC-004049c93f0b2308 --max-chars 4000 --offset-chars 0
 | `3` | 服务或依赖不可用 (`network_error` / `dependency_unavailable`, HTTP 503) | 执行 `kbctl ready` 查看具体故障组件，确认 `--base-url` / `CCNU_KB_BASE_URL` 可达性或调大 `--timeout`；注意 `kbctl ready` 未就绪或批量 `record` 全部 503 时详情在 `stdout`（`stderr` 静默）。 |
 | `4` | 记录不存在或不可见 (`not_found`, HTTP 404) | 核对 `doc_id` 是否拼写正确，或通过 `kbctl info` 检查服务端 `app_mode` 可见性限制；若为批量 `record` 全部 404 失败，直接解析 `stdout` 中的 `data.results`（`stderr` 静默）。 |
 | `5` | 批量读取部分成功 | **不要丢弃 `stdout`**：此时 `stderr` 静默，直接解析 `stdout` 中的 `data.results`，消费 `ok: true` 的记录并按项处理 `ok: false` 的错误。 |
+
+---
+
+## 5. 回答忠实度与异常处理硬约束
+
+1. **严禁回退外部网页搜索**：当 `kbctl` 未命中、超时或不可用时，**禁止回退调用 `search_web` 等外部联网搜索工具**，也不要凭先验记忆用外部网页信息、链接或表单清单作答；如实止步于 `kbctl` 已返回的事实与异常说明。
+2. **如实披露超时与分页限制**：
+   - 检索过程中只要出现超时、`network_error` 或非 `0` 退出码，必须在回复中**如实说明失败情况**。
+   - **严禁将“超时/查询失败”或“仅看了分页截断后的部分结果（`truncated: true` / `next_cursor` 非空）”直接断言为“知识库未收录”**。
+   - **未执行 `kbctl health` / `kbctl ready` 前，不得声称“服务正常”**。
+3. **严格忠实于工具返回**：回复中的每一项政策条款、数字、日期、表单名称、附件编号与 URL 都必须能在本次 `kbctl` 返回中找到直接依据；不要补写未读取附件里的字段细节，也不要做出工具输出无法证明的否定性推断（例如因某平台用于活动 A 就断言不用于活动 B）。
+4. **保持最终回复纯净**：最终回答只输出面向用户的清晰中文内容，不要混杂英文等待/状态播报等过程性文本。
